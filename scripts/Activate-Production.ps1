@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $repo = 'LGblissed/casares-news-revival'
 $repoUrl = "https://github.com/$repo"
 $web = 'https://lgblissed.github.io/casares-news-revival/'
-$baseline = 'e4236ae6d409b6a7ff5deacd8822b902de23ce0b'
+$baseline = '6eeb3ed034b0ada88f86dc5da2231f02bd552b8c'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $job = Join-Path $root ('.preview/production-' + [Guid]::NewGuid().ToString('N'))
 $checkout = Join-Path $job 'checkout'
@@ -211,8 +211,8 @@ try {
     }
     Run git @('clone', '--single-branch', '--branch', 'main', '--no-tags', '-c', 'core.autocrlf=false', "$repoUrl.git", $checkout)
     Run git @('-C', $checkout, 'merge-base', '--is-ancestor', $baseline, 'HEAD')
-    $paths = @('site/index.html', 'site/assets/app.mjs', 'site/assets/style.css', 'site/assets/desktop.css',
-        'site/assets/desktop.mjs', 'tests/browser.mjs', 'tests/site.test.mjs', 'docs/EXPERIENCIA.md',
+    $paths = @('site/index.html', 'site/assets/app.mjs', 'site/assets/desktop.mjs', 'tests/browser.mjs',
+        'tests/site.test.mjs', 'docs/EXPERIENCIA.md',
         'docs/errorlog.md', 'scripts/Activate-Production.ps1')
     $changed = @()
     foreach ($path in $paths) {
@@ -236,7 +236,7 @@ try {
         $staged = @(Run git @('-C', $checkout, 'diff', '--cached', '--name-only'))
         if (Compare-Object $staged $changed -CaseSensitive) { throw 'Unexpected staged paths.' }
         Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'user.name=LGblissed',
-            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Integrate desktop thematic desks and panoramic cover')
+            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Keep desktop and export resources out of the mobile startup')
         if (!$PrepareOnly) {
             Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'push.followTags=false',
                 '-c', 'credential.https://github.com.helper=', '-c', 'credential.https://github.com.helper=!gh auth git-credential',

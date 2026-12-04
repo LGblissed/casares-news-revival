@@ -188,9 +188,14 @@ async function measurePage(label, options) {
   assert.deepEqual(problems, []);
   assert.ok(requests.every(request => request.startsWith(url)), "unexpected third-party request");
   assert.deepEqual(requests.filter(value => /\.(?:jpg|webp)$/.test(value)), [artwork.url]);
+  const initialAssets = requests.map(value => new URL(value).pathname.split("/").at(-1));
+  const desktopAssets = initialAssets.filter(name => ["desktop.css", "desktop.mjs"].includes(name));
+  assert.deepEqual(desktopAssets.sort(), options.isMobile ? [] : ["desktop.css", "desktop.mjs"],
+    viewportDiagnostic(`${label} desktop asset requests`, initial));
+  assert.ok(!initialAssets.includes("semantic.mjs"), `${label} loaded the export module before a download`);
   const limit = (options.isMobile ? 300 : 336) * 1024;
   assert.ok(metrics.encodedBodyBytes > 0 && metrics.encodedBodyBytes <= limit,
-    `${label} edition payload ${metrics.encodedBodyBytes} exceeds ${limit} bytes`);
+    `${viewportDiagnostic(label, initial)} payload ${metrics.encodedBodyBytes} exceeds ${limit} bytes. ${JSON.stringify(metrics.resources)}`);
   return violations;
 }
 
@@ -716,6 +721,15 @@ async function verifyDesktopMesas() {
     const items = await editionCoverage(page);
     const byId = (a, b) => a.id.localeCompare(b.id);
     assert.deepEqual(items.sort(byId), articles.map(({ id, url }) => ({ id, href: url })).sort(byId), diagnostic);
+    if (count === edition.articles.length) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator("#noticias > #cover:visible").waitFor();
+      const resized = await firstScreen(page);
+      assert.equal(resized.viewport.scrollWidth, 390, viewportDiagnostic("Desktop resized to mobile", resized));
+      await page.setViewportSize({ width: 1366, height: 768 });
+      await page.locator("#hero-frame > #cover:visible").waitFor();
+      assert.equal(await page.locator(".wire-card").count(), 4, diagnostic);
+    }
     await page.close();
   }
 }

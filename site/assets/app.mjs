@@ -1,5 +1,4 @@
-import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, searchable, sectionArticles, verifyEdition } from "./model.mjs";
-import { formats, serialize } from "./semantic.mjs";
+import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, sectionArticles, verifyEdition } from "./model.mjs";
 
 const byId = id => document.getElementById(id);
 const elements = Object.fromEntries([
@@ -7,8 +6,6 @@ const elements = Object.fromEntries([
   "source", "sort", "list", "empty", "empty-message", "recover", "more", "source-list", "format", "clear-filters",
   "download", "export-status", "avanzado", "new-edition", "update-status", "filter-toggle", "filter-label",
   "category-rail", "edition-overview", "edition-articles", "edition-sources", "edition-events", "agenda-shortcut",
-  "hero-frame", "desktop-practical", "practica-grid", "desktop-search", "inline-lupa", "desktop-location",
-  "search-dialog", "dialog-query", "dialog-results", "dialog-search-form", "close-search", "fuentes",
   "noticias", "news-heading", "agenda", "servicios", "events", "agenda-count", "agenda-empty",
   "agenda-date", "agenda-category", "agenda-period", "agenda-filters",
 ].map(id => [id, byId(id)]));
@@ -22,9 +19,6 @@ const labels = { noticias: "Últimas noticias", ciudad: "Ciudad", cultura: "Cult
 const navigation = [...document.querySelectorAll(".sections [data-section]")];
 const phone = matchMedia("(max-width: 760px), (max-width: 960px) and (max-height: 480px) and (orientation: landscape)");
 const header = document.querySelector("header.container");
-const footer = document.querySelector("footer.container");
-const editionBar = header.querySelector(".edition-bar");
-const masthead = header.querySelector(".masthead");
 const coverImage = elements.cover.querySelector("img");
 const filterFields = ["search", "category", "source", "sort", "agenda-date", "agenda-category", "agenda-period"];
 let edition;
@@ -43,11 +37,6 @@ let displayedDay;
 let desktop;
 let desktopLoad;
 let desktopLayout = false;
-let headerObserver;
-let phoneSourcesOpen = false;
-let deskSourcesOpen = true;
-let desktopServices;
-let practicalEvents;
 const expandedDesks = new Set();
 
 function node(tag, value, className) {
@@ -152,7 +141,8 @@ function loadDesktop() {
     stylesheet.addEventListener("error", reject, { once: true });
   });
   document.head.append(stylesheet);
-  desktopLoad = Promise.all([import("./desktop.mjs"), css]).then(([module]) => module).catch(() => {
+  desktopLoad = Promise.all([import("./desktop.mjs"), css]).then(([module]) =>
+    module.createDesktopView(elements, navigate, () => ({ edition, sources }), applySearch)).catch(() => {
     stylesheet.remove();
     desktopLoad = undefined;
     return null;
@@ -160,45 +150,16 @@ function loadDesktop() {
   return desktopLoad;
 }
 
-function arrangeDesktop(enabled) {
-  if (desktopLayout === enabled) return;
-  desktopLayout = enabled;
-  document.documentElement.classList.toggle("desktop-layout", enabled);
-  for (const id of ["desktop-search", "inline-lupa", "desktop-location"]) elements[id].hidden = !enabled;
-  if (enabled) {
-    phoneSourcesOpen = elements.fuentes.open;
-    footer.append(elements.fuentes, elements.avanzado);
-    elements.fuentes.open = deskSourcesOpen;
-    elements.filters.prepend(elements["category-rail"]);
-    masthead.append(elements["edition-date"]);
-    for (const card of elements.servicios.querySelectorAll(".service-list .story")) {
-      card.prepend(desktop.serviceIcon(card.querySelector(".label").textContent));
-    }
-    if (typeof ResizeObserver === "function") {
-      headerObserver ??= new ResizeObserver(() => {
-        document.documentElement.style.setProperty("--desk-header-offset", `${Math.ceil(header.getBoundingClientRect().height) + 8}px`);
-      });
-      headerObserver.observe(header);
-    }
-  } else {
-    deskSourcesOpen = elements.fuentes.open;
-    elements.servicios.parentElement.append(elements.fuentes, elements.avanzado);
-    elements.fuentes.open = phoneSourcesOpen;
-    elements.filters.after(elements["category-rail"]);
-    editionBar.prepend(elements["edition-date"]);
-    for (const icon of elements.servicios.querySelectorAll(".service-list .service-ico")) icon.remove();
-    if (labels[currentSection]) elements["news-heading"].textContent = labels[currentSection];
-    elements["search-dialog"].close();
-    headerObserver?.disconnect();
-  }
-}
-
 async function arrangeMobile() {
   if (!phone.matches && !desktop) desktop = await loadDesktop();
-  arrangeDesktop(!phone.matches && !!desktop);
+  const enabled = !phone.matches && !!desktop;
+  if (desktopLayout !== enabled) {
+    desktopLayout = enabled;
+    desktop.arrange(enabled);
+    if (!enabled && labels[currentSection]) elements["news-heading"].textContent = labels[currentSection];
+  }
   if (phone.matches) elements["edition-overview"].after(elements.cover);
-  else if (desktopLayout) elements["hero-frame"].append(elements.cover);
-  else elements.noticias.before(elements.cover);
+  else if (!desktopLayout) elements.noticias.before(elements.cover);
   coverImage.loading = phone.matches ? "eager" : "lazy";
   if (edition) {
     updateMetadata(false);
@@ -232,14 +193,7 @@ function upcomingEvents() {
 function updateUpcomingCount() {
   if (!edition) return;
   if (!elements["edition-overview"].hidden) elements["edition-events"].textContent = upcomingEvents().length;
-  if (elements["desktop-practical"].hidden) return;
-  const events = upcomingEvents();
-  const key = JSON.stringify(events);
-  if (practicalEvents !== key) {
-    desktopServices ??= desktop.serviceEntries(elements.servicios.querySelector(".service-list"));
-    desktop.renderPractical(elements["practica-grid"], desktopServices, events);
-    practicalEvents = key;
-  }
+  if (desktopLayout) desktop.updatePractical(upcomingEvents());
 }
 
 function renderArticles(anchorUrl) {
@@ -257,11 +211,7 @@ function renderArticles(anchorUrl) {
   const showCover = !!featured && !filtered && currentSection === "noticias";
   const desks = desktopLayout && showCover;
   elements.cover.hidden = !showCover;
-  elements["hero-frame"].hidden = !desks;
-  elements["desktop-practical"].hidden = !(desktopLayout && currentSection === "noticias" && !filtered);
-  elements.noticias.classList.toggle("desk-home", desks);
-  elements.list.classList.toggle("mesas-home", desks);
-  elements.list.classList.toggle("results-grid", desktopLayout && !desks);
+  if (desktopLayout) desktop.showHome(desks, currentSection === "noticias" && !filtered);
   elements["edition-overview"].hidden = !showCover || !phone.matches;
   if (showCover) {
     if (!coverImage.hasAttribute("src")) coverImage.src = coverImage.dataset.src;
@@ -438,24 +388,35 @@ function useHash(saved) {
   }
 }
 
-for (const link of [...navigation, elements["agenda-shortcut"], ...document.querySelectorAll("[data-desk-route]")]) {
-  link.addEventListener("click", event => {
-    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    const next = link.dataset.section;
-    if (location.hash !== link.hash) {
-      history.replaceState({ reading: captureReading() }, "");
-      history.pushState(null, "", link.hash);
-    }
-    if (currentSection !== next) {
-      resetNewsFilters();
-      if (link === elements["agenda-shortcut"]) elements["agenda-filters"].reset();
-      selectSection(next);
-    }
-    sectionHeading().focus({ preventScroll: true });
-    if (phone.matches) window.scrollTo(0, 0);
-    else (Object.hasOwn(labels, currentSection) ? elements.noticias : byId(currentSection)).scrollIntoView();
-  });
+function navigate(event) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  const link = event.currentTarget;
+  const next = link.dataset.section;
+  if (location.hash !== link.hash) {
+    history.replaceState({ reading: captureReading() }, "");
+    history.pushState(null, "", link.hash);
+  }
+  if (currentSection !== next) {
+    resetNewsFilters();
+    if (link === elements["agenda-shortcut"]) elements["agenda-filters"].reset();
+    selectSection(next);
+  }
+  sectionHeading().focus({ preventScroll: true });
+  if (phone.matches) window.scrollTo(0, 0);
+  else (Object.hasOwn(labels, currentSection) ? elements.noticias : byId(currentSection)).scrollIntoView();
+}
+
+function applySearch(query) {
+  if (currentSection !== "noticias") navigation[0].click();
+  resetNewsFilters();
+  elements.search.value = query;
+  renderArticles();
+  elements.search.focus();
+}
+
+for (const link of [...navigation, elements["agenda-shortcut"]]) {
+  link.addEventListener("click", navigate);
 }
 await arrangeMobile();
 if (typeof phone.addEventListener === "function") phone.addEventListener("change", arrangeMobile);
@@ -531,7 +492,7 @@ function applyEdition(candidate, anchorUrl) {
   if (saved) restoreFilters(saved);
   renderArticles(anchorUrl);
   renderAgenda();
-  if (elements["search-dialog"].open) renderDialogSearch();
+  if (desktopLayout) desktop.refreshSearch();
   if (saved) window.scrollTo(0, saved.scroll);
 }
 
@@ -654,91 +615,25 @@ elements.more.addEventListener("click", () => {
   elements.list.children[offset]?.querySelector("a").focus();
 });
 
-function globalHeadlines(query) {
-  return filterArticles(edition?.articles ?? [], sources, { query, section: "noticias", order: "newest" });
-}
-
-function renderDialogSearch() {
-  const query = elements["dialog-query"].value.trim();
-  const result = elements["dialog-results"];
-  if (!query) {
-    result.replaceChildren(node("p", "Escribí para buscar en toda la edición."));
-    return;
-  }
-  const words = searchable(query).split(/\s+/u);
-  const matches = value => {
-    const normalized = searchable(value);
-    return words.every(word => normalized.includes(word));
-  };
-  desktopServices ??= desktop.serviceEntries(elements.servicios.querySelector(".service-list"));
-  const groups = [
-    ["Titulares", globalHeadlines(query).map(article => [article.title, article.url, sources.get(article.source).name])],
-    ["Agenda", (edition?.events ?? []).filter(event => matches([event.title, event.category, event.place].filter(Boolean).join(" ")))
-      .map(event => [event.title, event.url, desktop.desktopDate(event.start).label])],
-    ["Servicios", desktopServices.filter(service => matches(`${service.title} ${service.category}`))
-      .map(service => [service.title, service.href, service.category])],
-  ];
-  const sections = groups.filter(([, items]) => items.length).map(([title, items]) => {
-    const section = node("section", null, "cmd-group");
-    const heading = node("h3", `${title} · ${items.length}`);
-    const links = items.map(([text, href, context]) => {
-      const link = anchor("", href, "cmd-item");
-      link.append(node("span", text), node("small", context));
-      return link;
-    });
-    section.append(heading, ...links);
-    return section;
-  });
-  result.replaceChildren(...(sections.length ? sections : [node("p", "No encontramos coincidencias.")]));
-}
-
-function openDialogSearch() {
-  if (!desktopLayout) return;
-  const dialog = elements["search-dialog"];
-  if (!dialog.open) {
-    elements["dialog-query"].value = elements.search.value;
-    renderDialogSearch();
-    dialog.showModal();
-  }
-  elements["dialog-query"].focus();
-}
-
-elements["desktop-search"].addEventListener("click", openDialogSearch);
-elements["close-search"].addEventListener("click", () => elements["search-dialog"].close());
-elements["dialog-query"].addEventListener("input", renderDialogSearch);
-elements["dialog-search-form"].addEventListener("submit", event => {
-  event.preventDefault();
-  const query = elements["dialog-query"].value.trim();
-  if (!query || !edition) return;
-  if (!globalHeadlines(query).length) {
-    elements["dialog-results"].querySelector("a")?.focus();
-    return;
-  }
-  elements["search-dialog"].close();
-  if (currentSection !== "noticias") navigation[0].click();
-  resetNewsFilters();
-  elements.search.value = query;
-  renderArticles();
-  elements.search.focus();
-});
-document.addEventListener("keydown", event => {
-  if (!desktopLayout || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return;
-  event.preventDefault();
-  openDialogSearch();
-});
-
-elements.download.addEventListener("click", () => {
+elements.download.addEventListener("click", async () => {
   const format = elements.format.value;
-  const { mime, extension } = formats[format];
-  const data = new Blob([serialize(format, exportArticles, sources)], { type: mime + ";charset=utf-8" });
-  const objectUrl = URL.createObjectURL(data);
-  const save = anchor("", objectUrl);
-  save.download = `casares-news.${extension}`;
-  document.body.append(save);
-  save.click();
-  save.remove();
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-  elements["export-status"].textContent = `Descarga preparada · ${exportArticles.length} noticias`;
+  const articles = exportArticles;
+  const publishers = sources;
+  try {
+    const { formats, serialize } = await import("./semantic.mjs");
+    const { mime, extension } = formats[format];
+    const data = new Blob([serialize(format, articles, publishers)], { type: mime + ";charset=utf-8" });
+    const objectUrl = URL.createObjectURL(data);
+    const save = anchor("", objectUrl);
+    save.download = `casares-news.${extension}`;
+    document.body.append(save);
+    save.click();
+    save.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    elements["export-status"].textContent = `Descarga preparada · ${articles.length} noticias`;
+  } catch {
+    elements["export-status"].textContent = "No se pudo preparar la descarga. Podés reintentar.";
+  }
 });
 
 window.addEventListener("online", loadEdition);

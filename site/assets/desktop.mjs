@@ -1,4 +1,4 @@
-import { searchable } from "./model.mjs";
+import { filterArticles, searchable } from "./model.mjs";
 
 const zone = "America/Argentina/Buenos_Aires";
 const dayMonth = new Intl.DateTimeFormat("es-AR", { day: "numeric", month: "short", timeZone: zone });
@@ -171,3 +171,203 @@ export function renderPractical(container, services, events) {
   if (!events.length) agendaGrid.append(element("p", "agenda-empty-desktop", "No hay actividades próximas confirmadas."));
   container.replaceChildren(serviceGrid, agendaGrid);
 }
+
+export function createDesktopView(elements, navigate, getEdition, applySearch) {
+  const header = document.querySelector("header.container");
+  const footer = document.querySelector("footer.container");
+  const editionBar = header.querySelector(".edition-bar");
+  const masthead = header.querySelector(".masthead");
+  header.querySelector("#theme").insertAdjacentHTML("beforebegin", desktopSearchMarkup);
+  elements.search.insertAdjacentHTML("beforebegin", searchIconMarkup);
+  elements.list.insertAdjacentHTML("beforebegin", heroFrameMarkup);
+  elements.more.parentElement.insertAdjacentHTML("afterend", practicalMarkup);
+  footer.querySelector(".credits-note").insertAdjacentHTML("afterend", locationMarkup);
+  document.body.insertAdjacentHTML("beforeend", searchDialogMarkup);
+
+  const get = id => document.getElementById(id);
+  const hero = get("hero-frame");
+  const practical = get("desktop-practical");
+  const grid = get("practica-grid");
+  const button = get("desktop-search");
+  const dialog = get("search-dialog");
+  const queryInput = get("dialog-query");
+  const results = get("dialog-results");
+  const extras = [button, get("inline-lupa"), get("desktop-location")];
+  const serviceList = elements.servicios.querySelector(".service-list");
+  const services = serviceEntries(serviceList);
+  const sourcesPanel = get("fuentes");
+  let phoneSourcesOpen;
+  let deskSourcesOpen = true;
+  let practicalEvents;
+  let enabled = false;
+  const headerObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+    document.documentElement.style.setProperty("--desk-header-offset", `${Math.ceil(header.getBoundingClientRect().height) + 8}px`);
+  }) : null;
+
+  function arrange(active) {
+    enabled = active;
+    document.documentElement.classList.toggle("desktop-layout", active);
+    extras.forEach(control => { control.hidden = !active; });
+    if (active) {
+      phoneSourcesOpen = sourcesPanel.open;
+      footer.append(sourcesPanel, elements.avanzado);
+      sourcesPanel.open = deskSourcesOpen;
+      elements.filters.prepend(elements["category-rail"]);
+      masthead.append(elements["edition-date"]);
+      hero.append(elements.cover);
+      for (const card of serviceList.querySelectorAll(".story")) {
+        card.prepend(serviceIcon(card.querySelector(".label").textContent));
+      }
+      headerObserver?.observe(header);
+    } else {
+      deskSourcesOpen = sourcesPanel.open;
+      elements.servicios.parentElement.append(sourcesPanel, elements.avanzado);
+      sourcesPanel.open = phoneSourcesOpen;
+      elements.filters.after(elements["category-rail"]);
+      editionBar.prepend(elements["edition-date"]);
+      for (const icon of serviceList.querySelectorAll(".service-ico")) icon.remove();
+      headerObserver?.disconnect();
+      dialog.close();
+      showHome(false, false);
+    }
+  }
+
+  function showHome(desks, unfilteredHome) {
+    hero.hidden = !desks;
+    practical.hidden = !enabled || !unfilteredHome;
+    elements.noticias.classList.toggle("desk-home", desks);
+    elements.list.classList.toggle("mesas-home", desks);
+    elements.list.classList.toggle("results-grid", enabled && !desks);
+  }
+
+  function updatePractical(events) {
+    if (practical.hidden) return;
+    const key = JSON.stringify(events);
+    if (practicalEvents === key) return;
+    renderPractical(grid, services, events);
+    practicalEvents = key;
+  }
+
+  function globalHeadlines(query, { edition, sources }) {
+    return filterArticles(edition?.articles ?? [], sources, { query, section: "noticias", order: "newest" });
+  }
+
+  function renderSearch() {
+    const query = queryInput.value.trim();
+    if (!query) {
+      results.replaceChildren(element("p", "", "Escribí para buscar en toda la edición."));
+      return;
+    }
+    const data = getEdition();
+    const words = searchable(query).split(/\s+/u);
+    const matches = value => {
+      const normalized = searchable(value);
+      return words.every(word => normalized.includes(word));
+    };
+    const groups = [
+      ["Titulares", globalHeadlines(query, data).map(article => [article.title, article.url, data.sources.get(article.source).name])],
+      ["Agenda", (data.edition?.events ?? []).filter(event => matches([event.title, event.category, event.place].filter(Boolean).join(" ")))
+        .map(event => [event.title, event.url, desktopDate(event.start).label])],
+      ["Servicios", services.filter(service => matches(`${service.title} ${service.category}`))
+        .map(service => [service.title, service.href, service.category])],
+    ];
+    const sections = groups.filter(([, items]) => items.length).map(([title, items]) => {
+      const section = element("section", "cmd-group");
+      const heading = element("h3", "", `${title} · ${items.length}`);
+      const links = items.map(([text, href, context]) => {
+        const link = externalLink("", href, "cmd-item");
+        link.append(element("span", "", text), element("small", "", context));
+        return link;
+      });
+      section.append(heading, ...links);
+      return section;
+    });
+    results.replaceChildren(...(sections.length ? sections : [element("p", "", "No encontramos coincidencias.")]));
+  }
+
+  function openSearch() {
+    if (!dialog.open) {
+      queryInput.value = elements.search.value;
+      renderSearch();
+      dialog.showModal();
+    }
+    queryInput.focus();
+  }
+
+  practical.querySelectorAll("[data-desk-route]").forEach(link => link.addEventListener("click", navigate));
+  button.addEventListener("click", openSearch);
+  get("close-search").addEventListener("click", () => dialog.close());
+  queryInput.addEventListener("input", renderSearch);
+  get("dialog-search-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const query = queryInput.value.trim();
+    const data = getEdition();
+    if (!query || !data.edition) return;
+    if (!globalHeadlines(query, data).length) {
+      results.querySelector("a")?.focus();
+      return;
+    }
+    dialog.close();
+    applySearch(query);
+  });
+  document.addEventListener("keydown", event => {
+    if (!enabled || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return;
+    event.preventDefault();
+    openSearch();
+  });
+
+  return { arrange, showHome, desktopDate, renderMesas, updatePractical,
+    refreshSearch() { if (dialog.open) renderSearch(); },
+  };
+}
+
+const desktopSearchMarkup = `<button type="button" id="desktop-search" class="desk-button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" hidden>
+        <svg class="lupa-ornamental" viewBox="0 0 40 40" aria-hidden="true"><use href="#desk-lupa"/></svg>Buscar
+      </button>`;
+
+const searchIconMarkup = `<svg id="inline-lupa" class="lupa-ornamental" viewBox="0 0 40 40" aria-hidden="true" hidden><use href="#desk-lupa"/></svg>`;
+
+const heroFrameMarkup = `<div id="hero-frame" class="hero-frame" hidden></div>`;
+
+const practicalMarkup = `<section id="desktop-practical" class="practical" aria-labelledby="practical-heading" hidden>
+        <div class="mesa-head"><h2 id="practical-heading">Servicios &amp; Agenda</h2>
+          <div class="desk-actions"><a class="desk-button" href="#agenda" data-section="agenda" data-desk-route>Agenda completa</a>
+            <a class="desk-button" href="#servicios" data-section="servicios" data-desk-route>Todos los servicios</a></div>
+        </div>
+        <div id="practica-grid" class="practica-grid"></div>
+      </section>`;
+
+const searchDialogMarkup = `<dialog id="search-dialog" class="modal-box" aria-label="Buscar en toda la edición">
+    <form id="dialog-search-form" class="cmd-top" role="search" aria-label="Buscar en toda la edición">
+      <svg class="lupa-ornamental" viewBox="0 0 40 40" aria-hidden="true"><use href="#desk-lupa"/></svg>
+      <label class="sr-only" for="dialog-query">Buscar titulares, actividades o servicios</label>
+      <input id="dialog-query" type="search" placeholder="Buscar titulares, actividades o servicios…" maxlength="160" autocomplete="off" autofocus>
+      <button type="button" id="close-search" class="desk-button" aria-label="Cerrar búsqueda">Esc</button>
+    </form>
+    <div id="dialog-results" class="cmd-results"></div>
+  </dialog>
+  <svg width="0" height="0" aria-hidden="true" focusable="false" class="desk-symbols">
+    <symbol id="desk-lupa" viewBox="0 0 40 40">
+      <defs><linearGradient id="desk-lupa-gradient" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="var(--accent)"/><stop offset="100%" stop-color="var(--gold)"/></linearGradient>
+        <clipPath id="desk-lupa-clip"><circle cx="17.5" cy="17.5" r="10.4"/></clipPath></defs>
+      <circle cx="17.5" cy="17.5" r="14.2" fill="none" stroke="var(--gold)" stroke-width=".65" opacity=".45"/>
+      <path d="M17.5 3.3v.01m0 28.39v.01M3.3 17.5h.01m28.39 0h.01" fill="none" stroke="var(--gold)" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="m25.6 25.6 2.5 2.5" stroke="var(--gold)" stroke-width="3.2" stroke-linecap="round"/>
+      <path d="m28 28 7.6 7.6" stroke="var(--accent)" stroke-width="4.4" stroke-linecap="round"/>
+      <path d="m28.6 27.4 6.4 6.4" stroke="var(--paper)" stroke-width=".85" stroke-linecap="round" opacity=".35"/>
+      <circle cx="17.5" cy="17.5" r="10.6" fill="var(--lupa-core)"/>
+      <g clip-path="url(#desk-lupa-clip)" fill="none" stroke="url(#desk-lupa-gradient)" stroke-width=".62">
+        <circle cx="21.05" cy="17.50" r="6.75"/><circle cx="20.70" cy="19.04" r="6.75"/>
+        <circle cx="19.71" cy="20.28" r="6.75"/><circle cx="18.29" cy="20.96" r="6.75"/>
+        <circle cx="16.71" cy="20.96" r="6.75"/><circle cx="15.29" cy="20.28" r="6.75"/>
+        <circle cx="14.30" cy="19.04" r="6.75"/><circle cx="13.95" cy="17.50" r="6.75"/>
+        <circle cx="14.30" cy="15.96" r="6.75"/><circle cx="15.29" cy="14.72" r="6.75"/>
+        <circle cx="16.71" cy="14.04" r="6.75"/><circle cx="18.29" cy="14.04" r="6.75"/>
+        <circle cx="19.71" cy="14.72" r="6.75"/><circle cx="20.70" cy="15.96" r="6.75"/>
+      </g>
+      <circle cx="17.5" cy="17.5" r="3.1" fill="var(--lupa-core)" stroke="var(--gold)" stroke-width=".9"/>
+      <circle cx="17.5" cy="17.5" r="10.6" fill="none" stroke="url(#desk-lupa-gradient)" stroke-width="1.65"/>
+    </symbol>
+  </svg>`;
+
+const locationMarkup = `<p id="desktop-location" hidden>Carlos Casares, Buenos Aires</p>`;

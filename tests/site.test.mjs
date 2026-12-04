@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import test from "node:test";
 import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, publicationTime, readingKey, sectionArticles, verifyEdition } from "../site/assets/model.mjs";
 import { formats, serialize } from "../site/assets/semantic.mjs";
@@ -8,6 +8,14 @@ import { desktopDate, partitionEdition } from "../site/assets/desktop.mjs";
 const edition = JSON.parse(readFileSync(new URL("../dist/news.json", import.meta.url), "utf8"));
 const sources = verifyEdition(edition);
 const defaults = { query: "", category: "", source: "", order: "newest" };
+
+test("the initial mobile resources fit 300 KiB including the favicon", () => {
+  const names = ["index.html", "news.json", "assets/app.mjs", "assets/model.mjs", "assets/style.css",
+    "assets/theme.js", "assets/cover-casares.webp", "assets/favicon.ico"];
+  const resources = Object.fromEntries(names.map(name => [name, statSync(new URL(`../dist/${name}`, import.meta.url)).size]));
+  const total = Object.values(resources).reduce((sum, bytes) => sum + bytes, 0);
+  assert.ok(total <= 300 * 1024, `Mobile initial files use ${total} bytes: ${JSON.stringify(resources)}`);
+});
 
 test("desktop desks account for every record, with chronological order inside each desk", () => {
   const cases = [0, 1, 2, 4, 5, 6, 17, 150].map(size => Array.from({ length: size }, (_, index) => ({
