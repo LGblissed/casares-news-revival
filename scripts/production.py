@@ -15,7 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from edition import (HEALTHY, KEEP, UTC, SourceError, authorized_sources, canonical_url, collect,
+from edition import (HEALTHY, KEEP, UTC, SourceError, authorized_sources, canonical_url, collect, current_article,
                      event_record, fetch, ordered, public_edition, read_json, seed_state, write_json)
 
 
@@ -115,12 +115,14 @@ def restore_collectors(sources, active, seed, saved, baseline):
     return states
 
 
-def build_candidate(sources, active, seed, agenda, states):
+def build_candidate(sources, active, seed, agenda, states, now):
     curated = seed_state(sources, seed)
     for source in active:
         key = source["id"]
-        articles = {item["url"]: item for item in curated[key]["articles"]}
-        articles.update({item["url"]: item for item in states[key]["articles"]})
+        articles = {item["url"]: item for item in curated[key]["articles"]
+                    if source.get("kind") != "notice" or current_article(item, source, now)}
+        articles.update({item["url"]: item for item in states[key]["articles"]
+                         if item["via"] != item["url"] and current_article(item, source, now)})
         curated[key] = {**states[key], "articles": list(articles.values())}
     candidate = public_edition(sources, curated, seed["date"], None)
     candidate["sources"] = [{key: source[key] for key in ("id", "name", "url")} for source in candidate["sources"]]
@@ -157,7 +159,7 @@ def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request
     states = restore_collectors(sources, active, seed, saved.get("collectors", {}), baseline)
     if live:
         states.update(collect(active, states, now, request, scheduled=True))
-    publishable = build_candidate(sources, active, seed, agenda, states)
+    publishable = build_candidate(sources, active, seed, agenda, states, now)
     digest = public_hash(publishable)
     has_live = (any(item["via"] != item["url"] for item in publishable["articles"])
                 or any(states[source["id"]].get("events") for source in active))

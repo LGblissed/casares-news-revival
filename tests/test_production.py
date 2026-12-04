@@ -11,7 +11,7 @@ from scripts.production import prepare, public_hash, validate_snapshot
 DATA = Path(__file__).resolve().parents[1] / "data"
 NOW = datetime(2026, 12, 4, 15, tzinfo=timezone.utc)
 COMMIT = "a" * 40
-RSS = b"""<rss><channel><item><title>Registro de oposicion municipal original</title>
+RSS = b"""<rss><channel><item><title>Registro de oposicion: obra en calle Salta</title>
 <link>https://casares.gob.ar/aviso-prueba/</link><pubDate>Fri, 4 Dec 2026 10:00:00 -0300</pubDate>
 <category>municipio</category><description>Fixture; this content must never be retained.</description>
 </item></channel></rss>"""
@@ -21,6 +21,8 @@ class ProductionTests(unittest.TestCase):
     def setUp(self):
         self.sources, self.seed, self.agenda = [read_json(DATA / name) for name in
                                                ("sources.json", "seed.json", "agenda.json")]
+        self.sources = [source if source["id"] == "municipalidad" else {**source, "acceptance": "LINK_ONLY"}
+                        for source in self.sources]
         self.baseline = public_edition(self.sources, seed_state(self.sources, self.seed), self.seed["date"], None)
         self.calls = []
 
@@ -45,10 +47,11 @@ class ProductionTests(unittest.TestCase):
         self.assertTrue(edition["deployment"]["hasLive"])
         feed = next(source["feed"] for source in self.sources if source["id"] == "municipalidad")
         self.assertEqual(self.calls, ["https://casares.gob.ar/robots.txt", feed])
-        self.assertEqual(len(edition["articles"]), len(self.baseline["articles"]) + 1)
+        history = sum(item["source"] == "municipalidad" for item in self.baseline["articles"])
+        self.assertEqual(len(edition["articles"]), len(self.baseline["articles"]) - history + 1)
         self.assertEqual(len(edition["events"]), 4)
         self.assertNotIn("status", edition["sources"][0])
-        self.assertEqual(edition["articles"][0]["title"], "Registro de oposición municipal")
+        self.assertEqual(edition["articles"][0]["title"], "Registro de oposicion: obra en calle Salta")
         self.assertNotIn("description", edition["articles"][0])
         validate_snapshot(edition)
         self.calls.clear()
@@ -57,10 +60,10 @@ class ProductionTests(unittest.TestCase):
         self.assertIsNone(unchanged)
         self.assertEqual(self.calls, [])
         self.assertEqual(updated, state)
-        due = NOW + timedelta(hours=12)
+        due = NOW + timedelta(hours=3)
         updated, unchanged, _, _ = self.cycle(due, updated, edition)
         self.assertIsNone(unchanged)
-        self.assertEqual(self.calls, ["https://casares.gob.ar/robots.txt", feed])
+        self.assertEqual(self.calls, [feed])
         self.assertEqual(updated["collectors"]["municipalidad"]["status"], "unchanged")
         self.assertEqual(updated["collectors"]["municipalidad"]["lastSuccess"], due.isoformat())
         self.assertEqual(updated["edition"]["deployment"]["digest"], public_hash(edition))

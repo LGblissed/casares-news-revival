@@ -5,10 +5,14 @@
     "url": "https://casareshoy.com.ar/",
     "feed": "https://casareshoy.com.ar/feed/",
     "trailingSlash": true,
-    "acceptance": "PENDING",
+    "acceptance": "ACTIVE",
     "minutes": 30,
     "robotsMinutes": 360,
-    "localKeywords": ["Carlos Casares", "Casares", "casarense", "casarenses", "Moctezuma", "Cadret", "Hortensia", "Ordoqui", "Bellocq", "Colonia Mauricio", "Santo Tomás"]
+    "localScope": "mixed",
+    "localCategories": ["Educación", "Bomberos", "Instituciones Locales", "Salud", "Niñez y Adolescencia", "Obras Públicas"],
+    "reuseMode": "general-interest-index",
+    "reuseEvidence": "https://www.argentina.gob.ar/normativa/nacional/ley-11723-42755/actualizacion",
+    "recentDays": 28
   },
   {
     "id": "casares-online",
@@ -16,10 +20,13 @@
     "url": "https://casaresonline.com.ar/",
     "feed": "https://casaresonline.com.ar/feed/",
     "trailingSlash": true,
-    "acceptance": "PENDING",
+    "acceptance": "ACTIVE",
     "minutes": 30,
     "robotsMinutes": 360,
-    "localKeywords": ["Carlos Casares", "Casares", "casarense", "casarenses", "Moctezuma", "Cadret", "Hortensia", "Ordoqui", "Bellocq", "Colonia Mauricio", "Santo Tomás"]
+    "localScope": "mixed",
+    "reuseMode": "general-interest-index",
+    "reuseEvidence": "https://www.argentina.gob.ar/normativa/nacional/ley-11723-42755/actualizacion",
+    "recentDays": 28
   },
   {
     "id": "casares-multimedios",
@@ -27,9 +34,13 @@
     "url": "https://casaresmultimedios.com/",
     "feed": "https://casaresmultimedios.com/category/locales/feed/",
     "trailingSlash": true,
-    "acceptance": "PENDING",
-    "minutes": 120,
-    "robotsMinutes": 360
+    "acceptance": "ACTIVE",
+    "minutes": 60,
+    "robotsMinutes": 360,
+    "localScope": "section",
+    "reuseMode": "general-interest-index",
+    "reuseEvidence": "https://www.argentina.gob.ar/normativa/nacional/ley-11723-42755/actualizacion",
+    "recentDays": 28
   },
   {
     "id": "portal-el-toro",
@@ -37,10 +48,13 @@
     "url": "https://portaleltoro.com/",
     "feed": "https://portaleltoro.com/feed/",
     "trailingSlash": true,
-    "acceptance": "PENDING",
+    "acceptance": "ACTIVE",
     "minutes": 60,
     "robotsMinutes": 360,
-    "localKeywords": ["Carlos Casares", "Casares", "casarense", "casarenses", "Moctezuma", "Cadret", "Hortensia", "Ordoqui", "Bellocq", "Colonia Mauricio", "Santo Tomás"]
+    "localScope": "mixed",
+    "reuseMode": "general-interest-index",
+    "reuseEvidence": "https://www.argentina.gob.ar/normativa/nacional/ley-11723-42755/actualizacion",
+    "recentDays": 28
   },
   {
     "id": "municipalidad",
@@ -50,28 +64,34 @@
     "kind": "notice",
     "trailingSlash": true,
     "acceptance": "ACTIVE",
-    "reuseMode": "municipal-index",
+    "reuseMode": "official-headline-index",
     "reuseEvidence": "https://www.argentina.gob.ar/normativa/nacional/ley-11723-42755/actualizacion",
-    "minutes": 720,
-    "robotsMinutes": 360
+    "minutes": 180,
+    "robotsMinutes": 360,
+    "recentDays": 14
   },
   {
     "id": "sociedad-israelita",
     "name": "Sociedad Israelita de Carlos Casares",
     "url": "https://si-cc.org/",
-    "feed": "https://si-cc.org/",
     "format": "sicc-cards",
     "category": "Cultura",
     "trailingSlash": true,
-    "acceptance": "PENDING",
-    "minutes": 720,
-    "robotsMinutes": 360
+    "acceptance": "LINK_ONLY"
   },
   {
     "id": "ruta5",
     "name": "Noticias Ruta5",
     "url": "https://noticiasruta5.com/seccion/carlos-casares/",
     "trailingSlash": true,
-    "acceptance": "LINK_ONLY"
+    "acceptance": "ACTIVE",
+    "feed": "https://noticiasruta5.com/seccion/carlos-casares/",
+    "format": "ruta5-section",
+    "localScope": "section",
+    "minutes": 30,
+    "robotsMinutes": 360,
+    "reuseMode": "general-interest-index",
+    "reuseEvidence": "https://www.argentina.gob.ar/normativa/nacional/ley-11723-42755/actualizacion",
+    "recentDays": 28
   }
 ]

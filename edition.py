@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date, datetime, time as clock_time, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
 import hashlib
 import html
 from html.parser import HTMLParser
@@ -38,18 +39,36 @@ DC = "{http://purl.org/dc/elements/1.1/}"
 TRACKING = {"fbclid", "gclid", "mc_cid", "mc_eid", "igshid"}
 CATEGORIES = {
     "Comunidad": {"sociales", "comunidad", "instituciones locales", "sociedad", "discapacidad",
-                  "bomberos", "niñez y adolescencia"},
+                  "bomberos", "ninez y adolescencia"},
     "Deportes": {"deportes", "deporte", "futbol"},
     "Cultura": {"cultura", "espectaculos", "fiesta nacional del girasol"},
     "Municipio": {"municipio", "municipal", "municipales", "politica", "obras publicas", "informacion legislativa"},
-    "Educación": {"educacion", "escuelas"},
+    "Educación": {"educacion", "escuelas", "programa puentes"},
     "Salud": {"salud", "hospital"},
     "Campo": {"agro", "campo", "rural", "agropecuarias", "agricultura", "agropecuaria"},
     "Economía": {"economia", "pymes", "comercio"},
     "Ambiente": {"medio ambiente", "ambiente", "ambiente y desarrollo sustentable"},
     "Localidades": {"localidades", "delegaciones"},
 }
-HEALTHY = {"ok", "unchanged"}
+HEALTHY = {"ok", "unchanged", "partial"}
+LOCAL_TERMS = (
+    "carlos casares", "casarense", "casarenses", "moctezuma", "cadret", "hortensia", "ordoqui",
+    "bellocq", "colonia mauricio", "mauricio hirsch", "la dorita", "balneario san esteban", "centro de salud passerini",
+    "accudi", "cec 801", "cec n 801", "cec n o 801", "cept 13", "cept n 13", "cept n o 13",
+    "daniel stadnik", "marcos rosenzuaig", "liga casarense", "fiesta nacional del girasol",
+    "club agropecuario argentino", "sociedad israelita de carlos casares",
+)
+NON_NEWS = {"publicidad", "contenido patrocinado", "espacio publicitario", "horoscopo", "opinion", "editorial"}
+REMOTE_TOPICS = {"nacionales", "internacionales", "turismo provincia de buenos aires"}
+GENERIC_NOTICES = {"comunicado", "comunicado municipal", "informacion municipal", "noticias", "aviso",
+                   "licitacion", "licitacion publica", "registro de oposicion", "registro de oposicion municipal"}
+TOPIC_TERMS = (
+    ("Cultura", ("taller navideno", "talleres de cultura", "fiesta nacional del girasol")),
+    ("Educación", ("cec", "cept", "formacion docente", "escuela primaria", "escuela secundaria")),
+    ("Deportes", ("futbol", "patin", "rugby", "liga casarense")),
+    ("Salud", ("hospital", "unidad de terapia intensiva", "centro de salud")),
+    ("Comunidad", ("accudi", "bomberos voluntarios", "programa muna")),
+)
 EVENT_STATUS = {
     "EventScheduled": "scheduled", "EventCancelled": "cancelled",
     "EventRescheduled": "rescheduled", "EventPostponed": "postponed",
@@ -101,21 +120,52 @@ def edition_lock(path):
         yield
 
 
-def plain(value):
+def plain(value, limit=320):
     value = html.unescape(value or "")
     value = re.sub(r"<[^<>]*>", " ", value)
     value = "".join(char for char in value
                     if unicodedata.category(char) not in {"Cc", "Cf", "Cs"} or char.isspace())
-    return unicodedata.normalize("NFC", " ".join(value.split()))[:320]
+    return unicodedata.normalize("NFC", " ".join(value.split()))[:limit]
 
 
-def category(tags):
-    normalized = {
-        "".join(c for c in unicodedata.normalize("NFD", plain(tag).lower())
-                if unicodedata.category(c) != "Mn")
-        for tag in tags
-    }
-    return next((name for name, terms in CATEGORIES.items() if terms & normalized), "General")
+def category(tags, title=""):
+    normalized = {words(tag) for tag in tags}
+    matched = next((name for name, terms in CATEGORIES.items() if terms & normalized), None)
+    if matched:
+        return matched
+    return next((name for name, terms in TOPIC_TERMS if contains_terms(words(title), terms)), "General")
+
+
+def words(value, limit=320):
+    decomposed = unicodedata.normalize("NFKD", plain(value, limit).casefold())
+    return " ".join(re.findall(r"[a-z0-9]+", decomposed.encode("ascii", "ignore").decode()))
+
+
+@lru_cache(maxsize=32)
+def term_pattern(terms):
+    return re.compile(r"(?:^| )(?:" + "|".join(re.escape(words(term)) for term in terms) + r")(?: |$)")
+
+
+def contains_terms(content, terms):
+    return bool(terms and term_pattern(terms).search(content))
+
+
+def locality(source, title, tags, description, *, section=False):
+    if not (source.get("localScope") or source.get("localKeywords")):
+        return True
+    tag_set = {words(tag) for tag in tags}
+    if tag_set & NON_NEWS:
+        return False
+    terms = tuple(source.get("localKeywords", LOCAL_TERMS))
+    if contains_terms(words(" ".join([title, *filter(None, tags)]), 768), terms):
+        return True
+    if tag_set & REMOTE_TOPICS:
+        return False
+    if (section or source.get("localScope") == "section"
+            or tag_set.intersection(words(tag) for tag in source.get("localCategories", []))):
+        return True
+    summary = re.split(r"(?i)\bla entrada\b.*?\bse public[oó] primero\b", description or "", maxsplit=1)[0]
+    return contains_terms(words(summary, 1800), terms)
 
 
 def canonical_url(value, source):
@@ -173,14 +223,27 @@ def article(source, title, url, published, tags, via=None):
         "title": headline,
         "url": link,
         "published": normalize_date(published),
-        "category": category(tags),
+        "category": category(tags, headline),
         "source": source["id"],
         "via": via or link,
         "kind": source.get("kind", "news"),
     }
 
 
-def parse_feed(body, source, now):
+def acceptable_date(published, source, now):
+    if sort_time(published) > now + timedelta(minutes=5):
+        return False
+    days = source.get("recentDays")
+    return days is None or date.fromisoformat(local_day(published)) >= now.astimezone(CASARES).date() - timedelta(days=days - 1)
+
+
+def current_article(item, source, now):
+    if not acceptable_date(item["published"], source, now):
+        return False
+    return item.get("kind", source.get("kind")) != "notice" or words(item["title"]) not in GENERIC_NOTICES
+
+
+def parse_feed(body, source, now, selection=None):
     # Feeds have no need for doctypes. Reject entity declarations before parsing,
     # including documents with null-padded UTF-16/32 markup.
     if re.search(rb"<!\s*(DOCTYPE|ENTITY)\b", body.replace(b"\0", b""), re.I):
@@ -197,13 +260,16 @@ def parse_feed(body, source, now):
         raise SourceError("expected an RSS or Atom feed", "invalid")
     articles = []
     valid_entries = 0
-    geography = source.get("localKeywords")
+    if selection is None:
+        selection = {}
+    selection.update(seen=min(len(entries), 250), invalid=0, outOfWindow=0, filtered=0, selected=0)
     for entry in entries[:250]:
         if root.tag == "rss":
             title = entry.findtext("title")
             link = entry.findtext("link")
             published = entry.findtext("pubDate") or entry.findtext(DC + "date")
             tags = [tag.text for tag in entry.findall("category")]
+            description = entry.findtext("description")
         else:
             title_node = entry.find(ATOM + "title")
             title = "".join(title_node.itertext()) if title_node is not None else ""
@@ -211,25 +277,25 @@ def parse_feed(body, source, now):
                          if node.get("rel", "alternate") == "alternate"), None)
             published = entry.findtext(ATOM + "published")
             tags = [tag.get("term") for tag in entry.findall(ATOM + "category")]
+            summary = entry.find(ATOM + "summary")
+            description = "".join(summary.itertext()) if summary is not None else ""
         try:
             if not (title and link and published):
-                continue
+                raise ValueError("missing publication field")
             item = article(source, title, link, published, tags, source["feed"])
-            if sort_time(item["published"]) > now + timedelta(days=1):
-                continue
         except (TypeError, ValueError, OverflowError):
+            selection["invalid"] += 1
             continue
         valid_entries += 1
-        if geography:
-            content = fold_text(" ".join([title, *filter(None, tags)]))
-            if not any(re.search(r"(?<!\w)" + re.escape(fold_text(term)) + r"(?!\w)", content) for term in geography):
-                continue
-        if source.get("reuseMode") == "municipal-index":
-            headline = fold_text(title)
-            item["title"] = ("Registro de oposición municipal" if "registro de oposicion" in headline
-                             else "Licitación municipal" if "licitacion" in headline
-                             else "Comunicado municipal")
+        if not acceptable_date(item["published"], source, now):
+            selection["outOfWindow"] += 1
+            continue
+        if ((source.get("kind") == "notice" and words(item["title"]) in GENERIC_NOTICES)
+                or not locality(source, title, tags, description)):
+            selection["filtered"] += 1
+            continue
         articles.append(item)
+        selection["selected"] += 1
     if not valid_entries:
         raise SourceError("feed contains no usable articles", "invalid")
     return articles
@@ -313,6 +379,140 @@ def structured_nodes(value):
     elif isinstance(value, dict):
         yield value
         yield from structured_nodes(value.get("@graph"))
+
+
+RUTA5_ARTICLE = re.compile(r"/nota/[1-9][0-9]*/[^/]+/?")
+MONTHS = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+
+
+class NewsMarkup(HTMLParser):
+    """Read public heading and publication metadata without collecting article text."""
+
+    def __init__(self):
+        super().__init__()
+        self.links = []
+        self.headings = {}
+        self.metadata = {}
+        self.scripts = []
+        self.link = None
+        self.heading = None
+        self.script = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "a":
+            href = attrs.get("href") or ""
+            if RUTA5_ARTICLE.fullmatch(href.split("?", 1)[0].removeprefix("https://noticiasruta5.com")):
+                self.link = (href, [])
+        if tag in {"h1", "h2", "h4"}:
+            self.heading = (tag, [])
+        if tag == "meta" and (key := attrs.get("property") or attrs.get("itemprop")):
+            self.metadata[key] = attrs.get("content")
+        if tag == "script" and attrs.get("type") == "application/ld+json":
+            self.script = []
+
+    def handle_data(self, data):
+        if self.script is not None:
+            self.script.append(data)
+            return
+        if self.link:
+            self.link[1].append(data)
+        if self.heading:
+            self.heading[1].append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "script" and self.script is not None:
+            self.scripts.append("".join(self.script))
+            self.script = None
+        if tag == "a" and self.link:
+            self.links.append(self.link)
+            self.link = None
+        if self.heading and tag == self.heading[0]:
+            self.headings.setdefault(tag, []).append(plain(" ".join(self.heading[1])))
+            self.heading = None
+
+
+def ruta5_publication(body, source, url):
+    page = NewsMarkup()
+    page.feed(body.decode("utf-8-sig", errors="replace"))
+    title = next(iter(page.headings.get("h1", [])), None)
+    published = page.metadata.get("article:published_time") or page.metadata.get("datePublished")
+    tags = [page.metadata.get("article:section")]
+    for script in page.scripts:
+        try:
+            nodes = list(structured_nodes(json.loads(script)))
+        except (ValueError, RecursionError):
+            continue
+        for node in nodes:
+            kind = node.get("@type")
+            if kind in ("NewsArticle", "Article", "https://schema.org/NewsArticle"):
+                title = title or node.get("headline")
+                published = published or node.get("datePublished")
+                if isinstance(node.get("articleSection"), str):
+                    tags.append(node["articleSection"])
+    if not published:
+        # In the article dateline the year is present. Relative listing dates
+        # such as “Ayer” cannot establish a publication date in a cached page.
+        for label in page.headings.get("h4", []):
+            match = re.fullmatch(r"carlos casares (\d{1,2}) ([a-z]{3}) (\d{4})", words(label))
+            if match and match[2] in MONTHS:
+                day, month, year = match.groups()
+                published = f"{year}-{MONTHS.index(month) + 1:02d}-{int(day):02d}"
+                time = next((match[1] for heading in page.headings.get("h2", [])
+                             if (match := re.match(r"^([0-2]\d:[0-5]\d)\s*\|", heading))), None)
+                if time:
+                    published += "T" + time
+                break
+    if not title or not published:
+        raise SourceError("Ruta5 article has no explicit headline and publication date", "invalid")
+    try:
+        return article(source, title, url, published, tags, source["feed"])
+    except (ValueError, TypeError, AttributeError, OverflowError) as error:
+        raise SourceError("invalid Ruta5 publication metadata", "invalid") from error
+
+
+def parse_ruta5(body, source, now, previous, request, robots):
+    parser = NewsMarkup()
+    parser.feed(body.decode("utf-8-sig", errors="replace"))
+    links = {}
+    for href, text in parser.links:
+        if not words(" ".join(text), 768).startswith("carlos casares "):
+            continue
+        try:
+            url = canonical_url(href, source)
+        except ValueError:
+            continue
+        key = urlsplit(url).path.split("/")[2]
+        links.setdefault(key, url)
+    if not links:
+        raise SourceError("Ruta5 listing has no recognizable local article cards", "invalid")
+    allowed = {key: url for key, url in links.items() if robots_allows(robots, url)}
+    if not allowed:
+        raise SourceError("Ruta5 detail pages are disallowed by robots.txt", "blocked")
+    prior = {urlsplit(item["url"]).path.split("/")[2] for item in previous.get("articles", [])
+             if item["via"] != item["url"] and RUTA5_ARTICLE.fullmatch(urlsplit(item["url"]).path)}
+    reviewed = set(previous.get("reviewed", []))
+    articles = []
+    errors = []
+    for key, url in list(allowed.items())[:12]:
+        if key in prior or url in reviewed:
+            continue
+        try:
+            status, _, body = request(url, headers={"Accept": "text/html"}, limit=1024 * 1024)
+            if status != 200:
+                raise SourceError(f"Ruta5 article returned HTTP {status}")
+            item = ruta5_publication(body, source, url)
+            if acceptable_date(item["published"], source, now):
+                articles.append(item)
+            else:
+                reviewed.add(url)
+        except SourceError as error:
+            errors.append(error)
+            if error.retry_after:
+                break
+    if errors and (not articles or errors[-1].retry_after):
+        raise errors[-1]
+    return articles, sorted(reviewed)[-60:], bool(errors)
 
 
 def parse_events(body, source, now):
@@ -489,15 +689,23 @@ def decode_rule_octet(match):
     return char if re.fullmatch(r"[A-Za-z0-9._~-]", char) else match[0].upper()
 
 
+def collector_policy(source):
+    return hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def refresh_source(source, previous, now, request=fetch):
     origin, feed = urlsplit(source["url"]), urlsplit(source["feed"])
     if (origin.scheme != "https" or feed.scheme != "https" or not origin.hostname
             or feed.netloc != origin.hostname):
         raise SourceError("feed configuration must use its publisher's HTTPS origin", "blocked")
     checked = now.isoformat(timespec="seconds")
+    policy = collector_policy(source)
     same_feed = previous.get("feed") == source["feed"]
+    ruta5 = source.get("format") == "ruta5-section"
+    robots = previous.get("robotsRules", "").encode() if same_feed else b""
     robots_checked = previous.get("robotsChecked") if same_feed else None
-    if not robots_checked or now - datetime.fromisoformat(robots_checked) >= timedelta(minutes=source.get("robotsMinutes", 0)):
+    if (not robots_checked or (ruta5 and "robotsRules" not in previous)
+            or now - datetime.fromisoformat(robots_checked) >= timedelta(minutes=source.get("robotsMinutes", 0))):
         try:
             status, _, body = request(urljoin(source["url"], "/robots.txt"), limit=256_000)
         except SourceError as error:
@@ -510,28 +718,50 @@ def refresh_source(source, previous, now, request=fetch):
         elif status not in {404, 410}:
             raise SourceError(f"robots returned HTTP {status}")
         robots_checked = checked
-    validators = previous.get("validators", {}) if same_feed else {}
+        robots = body if status == 200 else b""
+    validators = previous.get("validators", {}) if same_feed and previous.get("policy") == policy else {}
     calendar = source.get("format") in {"events-html", "sicc-cards"}
-    headers = {"Accept": "text/html" if calendar else "application/rss+xml, application/atom+xml, application/xml, text/xml",
+    headers = {"Accept": "text/html" if calendar or ruta5 else "application/rss+xml, application/atom+xml, application/xml, text/xml",
                **validators}
     try:
         status, response, body = request(source["feed"], headers=headers)
     except SourceError as error:
         raise SourceError(f"feed request: {error}", error.status, error.retry_after) from error
     if status == 304 and validators and previous.get("lastSuccess"):
-        return {**previous, "lastSuccess": checked, "status": "unchanged", "robotsChecked": robots_checked}
+        result = {**previous, "lastSuccess": checked, "status": "unchanged", "robotsChecked": robots_checked}
+        if ruta5:
+            result["robotsRules"] = robots.decode("utf-8-sig", errors="replace")
+        return result
     if status != 200:
         raise SourceError(f"feed returned HTTP {status}", "blocked" if status == 410 else "unavailable")
-    incoming = parse_events(body, source, now) if calendar else parse_feed(body, source, now)
+    section_state = {}
+    if ruta5:
+        incoming, reviewed, partial = parse_ruta5(body, source, now, previous, request, robots)
+        section_state = {"reviewed": reviewed, "robotsRules": robots.decode("utf-8-sig", errors="replace")}
+    elif calendar:
+        incoming = parse_events(body, source, now)
+        partial = False
+    else:
+        selection = {}
+        incoming = parse_feed(body, source, now, selection)
+        section_state = {"selection": selection}
+        partial = False
     key = "events" if calendar else "articles"
     old_records = previous.get(key, [])
     records = {item["url"]: item for item in old_records}
+    first_seen = dict(previous.get("firstSeen", {}))
     changed = False
     for item in reversed(incoming):
         older = records.get(item["url"])
         if not calendar and older and len(item["published"]) == 10 and len(older["published"]) > 10:
             if sort_time(older["published"]).astimezone(CASARES).date().isoformat() == item["published"]:
                 item["published"] = older["published"]
+        if (not calendar and older and older["via"] != older["url"]
+                and sort_time(older["published"]) < sort_time(item["published"])
+                and (len(older["published"]) > 10 or local_day(older["published"]) != local_day(item["published"]))):
+            item["published"] = older["published"]
+        if not calendar and (not older or older["via"] == older["url"]):
+            first_seen.setdefault(item["url"], checked)
         fields = {name: value for name, value in item.items() if name != "verified"}
         changed |= not older or fields != {name: value for name, value in older.items() if name != "verified"}
         records[item["url"]] = item
@@ -542,15 +772,17 @@ def refresh_source(source, previous, now, request=fetch):
                           key=lambda item: abs((date.fromisoformat(item["day"]) - today).days))[:KEEP]
     else:
         retained = ordered(records.values())[:KEEP]
+    first_seen = {item["url"]: first_seen[item["url"]] for item in retained if item["url"] in first_seen}
     return {
         **previous, key: retained,
+        **section_state, "firstSeen": first_seen, "policy": policy,
         "feed": source["feed"],
         "robotsChecked": robots_checked,
-        "status": "ok" if changed else "unchanged",
+        "status": "partial" if partial else "ok" if changed else "unchanged",
         "lastSuccess": checked,
         "validators": {header: response[key] for header, key in
                        [("If-None-Match", "ETag"), ("If-Modified-Since", "Last-Modified")]
-                       if key in response and len(response[key]) <= 512
+                       if not partial and key in response and len(response[key]) <= 512
                        and not re.search(r"[\r\n]", response[key])},
     }
 
@@ -564,7 +796,9 @@ def collect(sources, previous, now, request=fetch, *, scheduled=False):
         prior = previous[source["id"]]
         if not source.get("feed"):
             return prior
-        if scheduled and prior.get("feed", source["feed"]) == source["feed"] and prior.get("lastAttempt"):
+        policy = collector_policy(source)
+        if (scheduled and prior.get("feed", source["feed"]) == source["feed"] and prior.get("lastAttempt")
+                and prior.get("lastPolicy", policy) == policy):
             delay = source.get("minutes", 30)
             delay = min(1440, delay * (2 ** min(prior.get("failures", 0), 3)))
             if (now - datetime.fromisoformat(prior["lastAttempt"]) < timedelta(minutes=delay)
@@ -581,7 +815,7 @@ def collect(sources, previous, now, request=fetch, *, scheduled=False):
 
         try:
             result = refresh_source(source, prior, now, measured)
-            result["failures"] = 0
+            result["failures"] = prior.get("failures", 0) + 1 if result["status"] == "partial" else 0
             result.pop("retryAfter", None)
         except SourceError as error:
             result = {**prior, "status": error.status, "failures": prior.get("failures", 0) + 1}
@@ -589,13 +823,23 @@ def collect(sources, previous, now, request=fetch, *, scheduled=False):
                 result["retryAfter"] = error.retry_after
             metrics["error"] = str(error)
         result["lastAttempt"] = now.isoformat(timespec="seconds")
+        result["lastPolicy"] = policy
         metrics["seconds"] = round(time.monotonic() - started, 3)
         new_items = [item for item in result["articles"] if item["via"] != item["url"]]
         metrics["latestPublication"] = new_items[0]["published"] if new_items else None
         if new_items:
             metrics["newestAgeMinutes"] = round((now - sort_time(new_items[0]["published"])).total_seconds() / 60, 1)
+        first_seen = result.get("firstSeen", {})
+        metrics["newAcquisitions"] = sum(at == result["lastAttempt"] for at in first_seen.values())
+        metrics["firstSeenDelayMinutes"] = [
+            round((now - sort_time(item["published"])).total_seconds() / 60, 1)
+            for item in new_items if first_seen.get(item["url"]) == result["lastAttempt"]
+            and len(item["published"]) > 10 and sort_time(item["published"]) <= now
+        ]
         metrics["lastSuccess"] = result["lastSuccess"]
         metrics["failures"] = result["failures"]
+        if "selection" in result and result["status"] in HEALTHY:
+            metrics["lastFeedSelection"] = result["selection"]
         print(json.dumps({"source": source["id"], "status": result["status"], **metrics}), file=sys.stderr)
         return result
 

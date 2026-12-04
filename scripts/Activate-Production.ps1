@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $repo = 'LGblissed/casares-news-revival'
 $repoUrl = "https://github.com/$repo"
 $web = 'https://lgblissed.github.io/casares-news-revival/'
-$baseline = '3b37ec9b5773be5fb2ab64ab6cddce1642bf7199'
+$baseline = 'f90d2a8c1f35e90ee16fbee5a5c53a60b6e22588'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $job = Join-Path $root ('.preview/production-' + [Guid]::NewGuid().ToString('N'))
 $checkout = Join-Path $job 'checkout'
@@ -64,6 +64,24 @@ function Get-PublicEdition {
     return Invoke-RestMethod -Uri "${web}news.json" -Headers @{ 'Cache-Control' = 'no-cache' } -TimeoutSec 15
 }
 
+function Get-RecentPress($snapshot) {
+    $press = @('casares-hoy', 'casares-online', 'casares-multimedios', 'portal-el-toro', 'ruta5')
+    $localOffset = [TimeSpan]::FromHours(-3)
+    $cutoff = [DateTimeOffset]::UtcNow.ToOffset($localOffset).Date.AddDays(-6)
+    foreach ($item in $snapshot.articles) {
+        if ($item.source -notin $press -or $item.via -eq $item.url) { continue }
+        $published = [string]$item.published
+        if ($item.published -is [datetime]) {
+            $day = ([DateTimeOffset]$item.published).ToOffset($localOffset).Date
+        } elseif ($published -match '^\d{4}-\d{2}-\d{2}$') {
+            $day = [datetime]::ParseExact($published, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        } else {
+            $day = ([DateTimeOffset]::Parse($published)).ToOffset($localOffset).Date
+        }
+        if ($day -ge $cutoff) { $item }
+    }
+}
+
 function Check-Production([int]$minutes) {
     $until = [DateTimeOffset]::UtcNow.AddMinutes($minutes)
     Write-Host "Checking the public edition at $web for $($result.commit)."
@@ -71,19 +89,21 @@ function Check-Production([int]$minutes) {
         try {
             $page = Invoke-WebRequest -Uri $web -TimeoutSec 15 -UseBasicParsing
             $snapshot = Get-PublicEdition
-            $live = @($snapshot.articles | Where-Object { $_.source -eq 'municipalidad' -and $_.via -ne $_.url })
+            $live = @(Get-RecentPress $snapshot)
             if ($page.StatusCode -eq 200 -and $page.Content -match 'Casares News' -and
                 $snapshot.deployment.commit -eq $result.commit -and $snapshot.deployment.hasLive -and
                 $snapshot.deployment.digest -match '^[a-f0-9]{64}$' -and $live.Count -gt 0) {
                 $result.web = $web
                 Save-Result
-                Write-Host "Verified $($live.Count) acquired municipal links in the public edition."
+                foreach ($publisher in ($live | Group-Object { $_.source })) {
+                    Write-Host "Public articles acquired in the last seven local days: $($publisher.Name) ($($publisher.Count))."
+                }
                 return
             }
         } catch { Write-Verbose $_.Exception.Message }
         if ([DateTimeOffset]::UtcNow -lt $until) { Start-Sleep -Seconds 12 }
     } while ([DateTimeOffset]::UtcNow -lt $until)
-    throw 'Pages has not served the verified revision with acquired municipal links.'
+    throw 'Pages has not served the verified revision with press articles acquired in the last seven local days.'
 }
 
 function Check-ScheduledRun([DateTimeOffset]$afterCi) {
@@ -154,39 +174,33 @@ try {
     }
     Run git @('clone', '--single-branch', '--branch', 'main', '--no-tags', '-c', 'core.autocrlf=false', "$repoUrl.git", $checkout)
     Run git @('-C', $checkout, 'merge-base', '--is-ancestor', $baseline, 'HEAD')
-    $paths = @('README.md', 'docs/FINAL-RELEASE-REPORT.md', 'docs/START_HERE.md', 'scripts/Activate-Production.ps1',
-        'scripts/Publish-Preview.ps1', 'site/index.html', 'site/assets/app.mjs', 'site/assets/style.css',
-        'site/assets/cover-casares.webp', 'tests/browser.mjs', 'tests/site.test.mjs')
-    $removed = @('site/assets/pampa.jpg', 'site/assets/cover-rural.webp', 'site/assets/cover.mjs')
+    $paths = @('README.md', 'edition.py', 'data/sources.json', 'docs/SOURCE-REGISTRY.md', 'docs/START_HERE.md',
+        'docs/ACQUISITION.md', 'scripts/Activate-Production.ps1', 'scripts/audit_acquisition.py',
+        'scripts/production.py', 'tests/test_acquisition.py', 'tests/test_production.py',
+        'tests/fixtures/acquisition-sample.json')
     $changed = @()
-    foreach ($path in ($paths + $removed)) {
+    foreach ($path in $paths) {
         $source = Join-Path $root $path
         $destination = Join-Path $checkout $path
-        if ($path -in $removed) {
-            if (Test-Path -LiteralPath $source) { throw "Retired cover file still exists locally: $path." }
-            if (!(Test-Path -LiteralPath $destination)) { continue }
-        } else {
-            if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing local release file: $path." }
-            if ((Test-Path -LiteralPath $destination -PathType Leaf) -and
-                (Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $destination).Hash) { continue }
-        }
+        if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing local release file: $path." }
+        if ((Test-Path -LiteralPath $destination -PathType Leaf) -and
+            (Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $destination).Hash) { continue }
         if (Run git @('-C', $checkout, 'diff', '--name-only', $baseline, 'HEAD', '--', $path)) {
             throw "A different edit to $path is already on main."
         }
-        if ($path -in $removed) { Remove-Item -LiteralPath $destination }
-        else { Copy-Item -LiteralPath $source -Destination $destination }
+        Copy-Item -LiteralPath $source -Destination $destination
         $changed += $path
     }
     if ($changed.Count -gt 0) {
         Run git (@('-C', $checkout, '-c', 'core.autocrlf=false', 'add', '--') + $changed)
         $staged = Run git @('-C', $checkout, 'diff', '--cached', '--name-only')
-        if ($staged | Where-Object { $_ -cnotin ($paths + $removed) }) { throw 'Unexpected change staged.' }
+        if ($staged | Where-Object { $_ -cnotin $paths }) { throw 'Unexpected change staged.' }
         & (Join-Path $checkout 'scripts/Publish-Preview.ps1') -AuditOnly
         $hooks = Join-Path $job 'no-hooks'
         $null = New-Item -ItemType Directory -Path $hooks
         $email = "$($user.id)+LGblissed@users.noreply.github.com"
         Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'user.name=LGblissed',
-            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Update the editorial cover caption')
+            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Collect current local reporting from the priority publishers')
         Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'push.followTags=false',
             '-c', 'credential.https://github.com.helper=', '-c', 'credential.https://github.com.helper=!gh auth git-credential',
             'push', "$repoUrl.git", 'HEAD:refs/heads/main')
@@ -204,7 +218,7 @@ try {
     if ($activating) {
         Run gh @('variable', 'set', 'CASARES_LIVE', '--body', 'true', '--repo', $repo)
     }
-    if ($activating) {
+    if ($activating -or $changed.Count -gt 0) {
         $started = [DateTimeOffset]::UtcNow.AddSeconds(-2).ToString('o')
         $url = (Run gh @('workflow', 'run', 'pages.yml', '--repo', $repo, '--ref', 'main', '-f', 'mode=live')) -join "`n"
         if ($url -match '/actions/runs/(\d+)') { $liveId = $Matches[1] }

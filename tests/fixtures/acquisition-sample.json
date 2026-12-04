@@ -1,0 +1,202 @@
+{
+  "start": "2026-11-28",
+  "end": "2026-12-04",
+  "note": "Convenience sample from publisher listings and dated article pages. Dates are local. `sampleContext` is an original test note about locality, never publisher copy or production input. No verified local items in-window for the sampled Multimedios local archive or municipal news page.",
+  "records": [
+    {
+      "source": "casares-hoy",
+      "published": "2026-12-03",
+      "url": "https://casareshoy.com.ar/accudi-realizara-un-taller-navideno-gratuito-para-ninos-y-ninas/",
+      "title": "ACCUDI realizará un taller navideño gratuito para niños y niñas",
+      "eligible": true,
+      "tags": [
+        "Sociales"
+      ],
+      "sampleContext": ""
+    },
+    {
+      "source": "casares-hoy",
+      "published": "2026-12-03",
+      "url": "https://casareshoy.com.ar/abren-las-inscripciones-para-las-carreras-del-instituto-superior-de-formacion-docente-y-tecnica/",
+      "title": "Abren las inscripciones para las carreras del Instituto Superior de Formación Docente y Técnica",
+      "eligible": true,
+      "tags": [
+        "Educación"
+      ],
+      "sampleContext": "Cronograma de inscripción para el ciclo lectivo 2027."
+    },
+    {
+      "source": "casares-hoy",
+      "published": "2026-12-03",
+      "url": "https://casareshoy.com.ar/jornada-de-capacitacion-psicofarmacologia-en-el-ambito-hospitalario/",
+      "title": "Jornada de capacitación “Psicofarmacología en el Ámbito Hospitalario”",
+      "eligible": true,
+      "tags": [
+        "Entrevistas",
+        "Salud"
+      ],
+      "sampleContext": "La actividad corresponde al hospital municipal de Carlos Casares."
+    },
+    {
+      "source": "casares-hoy",
+      "published": "2026-12-02",
+      "url": "https://casareshoy.com.ar/se-entregaron-certificados-de-la-diplomatura-de-vinculacion-en-respuesta-multidisciplinaria-a-emergencias-y-desastres/",
+      "title": "Se entregaron certificados de la Diplomatura de Vinculación en Respuesta Multidisciplinaria a Emergencias y Desastres",
+      "eligible": true,
+      "tags": [
+        "Educación"
+      ],
+      "sampleContext": "Entrega en el Centro Universitario de Carlos Casares."
+    },
+    {
+      "source": "casares-hoy",
+      "published": "2026-12-01",
+      "url": "https://casareshoy.com.ar/el-club-deportivo-realizo-el-cierre-anual-de-su-escuela-de-patin/",
+      "title": "El Club Deportivo realizó el cierre anual de su escuela de patín",
+      "eligible": true,
+      "tags": [
+        "Deportes"
+      ],
+      "sampleContext": "Actividad del club Deportivo Casares de Carlos Casares."
+    },
+    {
+      "source": "casares-online",
+      "published": "2026-12-03",
+      "url": "https://casaresonline.com.ar/entregaron-mochilas-y-una-notebook-a-alumnos-del-cec-n-o-801/",
+      "title": "Entregaron mochilas y una notebook a alumnos del CEC N.º 801",
+      "eligible": true,
+      "tags": [
+        "Información General"
+      ],
+      "sampleContext": "Participó Marcos Rosenzuaig."
+    },
+    {
+      "source": "casares-online",
+      "published": "2026-12-02",
+      "url": "https://casaresonline.com.ar/siete-decadas-junto-al-campo-la-sociedad-rural-de-carlos-casares-celebro-sus-70-anos-en-una-emotiva-velada/",
+      "title": "Siete décadas junto al campo: La Sociedad Rural de Carlos Casares celebró sus 70 años en una emotiva velada",
+      "eligible": true,
+      "tags": [
+        "Rural"
+      ],
+      "sampleContext": ""
+    },
+    {
+      "source": "casares-online",
+      "published": "2026-12-03",
+      "url": "https://casaresonline.com.ar/la-justicia-ordeno-a-intendente-de-lincoln-a-explicar-que-hace-con-el-dinero-de-la-tasa-vial/",
+      "title": "La Justicia ordenó a intendente de Lincoln a explicar qué hace con el dinero de la tasa vial",
+      "eligible": false,
+      "tags": [
+        "Información General"
+      ],
+      "sampleContext": "Describe una decisión judicial sobre el partido de Lincoln."
+    },
+    {
+      "source": "casares-online",
+      "published": "2026-12-03",
+      "url": "https://casaresonline.com.ar/diciembre-tendra-un-triple-fin-de-semana-largo/",
+      "title": "Diciembre tendrá un triple fin de semana largo",
+      "eligible": false,
+      "tags": [
+        "Información General"
+      ],
+      "sampleContext": "Calendario nacional de feriados."
+    },
+    {
+      "source": "casares-multimedios",
+      "published": "2026-12-01",
+      "url": "https://casaresmultimedios.com/luz-y-gas-el-gobierno-confirmo-que-uno-de-los-servicios-bajara-en-diciembre/",
+      "title": "Luz y gas: el Gobierno confirmó que uno de los servicios bajará en diciembre",
+      "eligible": false,
+      "tags": [
+        "Nacionales"
+      ],
+      "sampleContext": "Tarifas nacionales y del AMBA; fuera del canal Locales."
+    },
+    {
+      "source": "portal-el-toro",
+      "published": "2026-12-01",
+      "url": "https://portaleltoro.com/2026/politica/provincial/stadnik-participo-de-una-reunion-del-comite-de-cuenca-del-rio-salado/",
+      "title": "Stadnik participó de una reunión del comité de cuenca del Río Salado",
+      "eligible": true,
+      "tags": [
+        "Política",
+        "Provincial"
+      ],
+      "sampleContext": "Participó el intendente Daniel Stadnik."
+    },
+    {
+      "source": "portal-el-toro",
+      "published": "2026-12-01",
+      "url": "https://portaleltoro.com/2026/sin-categoria/matria-el-libro-de-nelson-bessone-que-relata-historias-de-la-cultura-y-educacion-casarense/",
+      "title": "«Matria», el libro de Nelson Bessone que relata historias de la cultura y educación Casarense",
+      "eligible": true,
+      "tags": [],
+      "sampleContext": "Libro sobre la cultura y la educación local."
+    },
+    {
+      "source": "ruta5",
+      "published": "2026-12-03T13:24:00-03:00",
+      "url": "https://noticiasruta5.com/nota/8162/accudi-realizara-un-taller-navideno-gratuito-para-ninos-y-ninas/",
+      "title": "ACCUDI realizará un taller navideño gratuito para niños y niñas",
+      "eligible": true,
+      "tags": [],
+      "sampleContext": ""
+    },
+    {
+      "source": "ruta5",
+      "published": "2026-12-02",
+      "url": "https://noticiasruta5.com/nota/8147/entregaron-certificados-de-la-diplomatura-en-respuesta-a-emergencias-y-desastres/",
+      "title": "Entregaron certificados de la Diplomatura en Respuesta a Emergencias y Desastres",
+      "eligible": true,
+      "tags": [],
+      "sampleContext": ""
+    },
+    {
+      "source": "ruta5",
+      "published": "2026-12-01",
+      "url": "https://noticiasruta5.com/nota/8136/carlos-casares-evaluo-tres-anos-de-implementacion-del-programa-muna/",
+      "title": "Carlos Casares evaluó tres años de implementación del programa MUNA",
+      "eligible": true,
+      "tags": [],
+      "sampleContext": ""
+    },
+    {
+      "source": "ruta5",
+      "published": "2026-11-30",
+      "url": "https://noticiasruta5.com/nota/8129/el-futbol-femenino-casarense-vivio-una-noche-inolvidable-junto-a-la-seleccion/",
+      "title": "El fútbol femenino casarense vivió una noche inolvidable junto a la Selección",
+      "eligible": true,
+      "tags": [],
+      "sampleContext": "From section listing."
+    },
+    {
+      "source": "ruta5",
+      "published": "2026-11-30",
+      "url": "https://noticiasruta5.com/nota/8121/espacio-de-aprendizaje-exitoso-cierre-de-los-talleres-de-cultura-en-casares/",
+      "title": "Espacio de aprendizaje: exitoso cierre de los Talleres de Cultura en Casares",
+      "eligible": true,
+      "tags": [],
+      "sampleContext": "From section listing."
+    },
+    {
+      "source": "ruta5",
+      "published": "2026-11-28",
+      "url": "https://noticiasruta5.com/nota/8113/stadnik-y-gentile-participaron-de-la-reunion-del-comite-de-cuenca-del-rio-salado/",
+      "title": "Stadnik y Gentile participaron de la reunión del Comité de Cuenca del Río Salado",
+      "eligible": true,
+      "tags": [],
+      "sampleContext": "From section listing."
+    },
+    {
+      "source": "municipalidad",
+      "published": "2026-01-19",
+      "url": "https://casares.gob.ar/operativos-de-transito-realizados-durante-el-fin-de-semana-en-carlos-casares/",
+      "title": "Operativos de Tránsito realizados durante el fin de semana en Carlos Casares",
+      "eligible": false,
+      "tags": [],
+      "sampleContext": "Verified historical item, outside the publication window."
+    }
+  ]
+}
