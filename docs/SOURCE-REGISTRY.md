@@ -30,8 +30,9 @@ Review date **2026-12-04**. `ACTIVE` identifies a source in the live configurati
 | Gobierno Abierto and Datos Abiertos | LINK_ONLY | The transparency portal and the data catalog both served the matching Carlos Casares pages on 4 December 2026. An earlier access challenge was observed on the data catalog. [Transparencia](https://gobabierto.ar/carloscasares/) · [Datos Abiertos](https://gobabierto.ar/carloscasares/datosabiertos/) |
 | Farmacias | LINK_ONLY | The municipal page displays an expired rota from August–September. Servicios directs readers to the local branch of the licensing college to check current shifts. [Official branch contact](https://colfarma.org.ar/contacto-filiales/#:~:text=CARLOS%20CASARES) |
 | Hospital, recolección, trámites y teléfonos | LINK_ONLY | The municipality serves the relevant pages. The hospital page links to imaging studies. The phone directory lists the hospital and local agencies. [Hospital](https://casares.gob.ar/hospital/) · [Recolección](https://casares.gob.ar/recoleccion/) · [Trámites](https://casares.gob.ar/tramites/) · [Teléfonos](https://casares.gob.ar/telefonos-utiles/) |
-| SMN | LINK_ONLY | The legacy warnings host had no usable DNS address and the current map presented an access challenge. Servicios links to the official SMN app information for Android and iOS. Alert status for Carlos Casares was unverified in the audit. [Official app](https://www.argentina.gob.ar/noticias/el-smn-presenta-su-aplicacion-para-telefonos-moviles) |
 | Transporte y cortes programados | PENDING | No dependable and current machine-readable district channel established. Use original notices when a dated source confirms an individual service update. |
+
+The dedicated weather card was retired from Servicios. Relevant weather events in Carlos Casares remain eligible through the registered news sources.
 
 ## Culture, events and sports
 

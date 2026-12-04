@@ -9,6 +9,15 @@ const edition = JSON.parse(await readFile(new URL("../dist/news.json", import.me
 const snapshots = resolve(process.env.CASARES_SCREENSHOTS || ".preview/screenshots");
 const stories = "#list .story";
 const featured = "#lead :is(h2, h3) a";
+const serviceLinks = [
+  ["Consultar farmacias de turno", "https://colfarma.org.ar/contacto-filiales/#:~:text=CARLOS%20CASARES"],
+  ["Hospital Municipal Julio F. Ramos", "https://casares.gob.ar/hospital/"],
+  ["Recolección de residuos", "https://casares.gob.ar/recoleccion/"],
+  ["Trámites municipales", "https://casares.gob.ar/tramites/"],
+  ["Teléfonos útiles", "https://casares.gob.ar/telefonos-utiles/"],
+  ["Boletín Oficial Municipal", "https://boletin.casares.gob.ar/boletin-oficial/index.php"],
+  ["Gobierno Abierto", "https://gobabierto.ar/carloscasares/"],
+];
 const frozenTime = new Date("2026-12-03T12:00:00-03:00");
 await mkdir(snapshots, { recursive: true });
 const downloads = resolve(snapshots, "downloads");
@@ -291,6 +300,29 @@ async function loadComparablePage(path, settings) {
   return page;
 }
 
+async function assertServiceGrid(page, selector, expectedRows) {
+  const layout = await page.locator(selector).evaluate(grid => {
+    const items = [...grid.children];
+    return {
+      links: items.map(card => [card.querySelector("h3").textContent,
+        (card.matches("a") ? card : card.querySelector("h3 a")).href]),
+      cards: items.map(card => card.getBoundingClientRect().toJSON()),
+      width: document.documentElement.clientWidth,
+      theme: document.documentElement.dataset.theme,
+    };
+  });
+  const rows = new Map();
+  const context = `${selector} ${layout.width}px ${layout.theme}: ${JSON.stringify(layout.cards)}`;
+  for (const card of layout.cards) {
+    const row = Math.round(card.top);
+    rows.set(row, (rows.get(row) ?? 0) + 1);
+  }
+  assert.deepEqual(layout.links, serviceLinks, context);
+  assert.deepEqual([...rows.values()], expectedRows, context);
+  assert.ok(layout.cards.every(card => card.height > 0 && card.width > 0 && card.left >= 0 && card.right <= layout.width),
+    context);
+}
+
 async function captureMobileSurfaces(page, prefix) {
   const capture = (name, locator) => locator.screenshot({ path: resolve(snapshots, `${prefix}-${name}.png`) });
   await page.locator("#cover img").scrollIntoViewIfNeeded();
@@ -309,6 +341,7 @@ async function captureMobileSurfaces(page, prefix) {
   await nav.getByRole("link", { name: "Agenda", exact: true }).click();
   await capture("agenda", page.locator("#agenda"));
   await nav.getByRole("link", { name: "Servicios", exact: true }).click();
+  await assertServiceGrid(page, "#servicios .service-list", [1, 1, 1, 1, 1, 1, 1]);
   await capture("servicios", page.locator("#servicios"));
   await capture("pie", page.locator("footer"));
 }
@@ -659,6 +692,7 @@ async function verifyDesktopMesas() {
         assert.ok(row.metrics.featuredHeadline.fits, diagnostic);
         await assertTheme(page, colorScheme === "dark", true, diagnostic);
         if (width !== 1440) continue;
+        await assertServiceGrid(page, "#desktop-practical .services-group", [2, 2, 2, 1]);
         for (const [name, selector] of [["central", ".wire-section"], ["mesas", ".mesa-band"], ["practica", ".practica-grid"], ["pie", "footer"]]) {
           await page.locator(selector).first().screenshot({ path: resolve(snapshots, `${label}-${name}.png`) });
         }
@@ -666,6 +700,7 @@ async function verifyDesktopMesas() {
         await nav.getByRole("link", { name: "Agenda", exact: true }).click();
         await page.locator("#agenda").screenshot({ path: resolve(snapshots, `${label}-agenda.png`) });
         await nav.getByRole("link", { name: "Servicios", exact: true }).click();
+        await assertServiceGrid(page, "#servicios .service-list", [4, 3]);
         await page.locator("#servicios").screenshot({ path: resolve(snapshots, `${label}-servicios.png`) });
         await page.keyboard.press("Control+k");
         const dialog = page.getByRole("dialog", { name: "Buscar en toda la edición" });
@@ -861,10 +896,7 @@ async function verifyBrowser() {
   await period.selectOption("upcoming");
   assert.equal(await desktop.locator("#agenda").isVisible(), true);
   await primary.getByRole("link", { name: "Servicios", exact: true }).click();
-  assert.equal(await desktop.locator("#servicios").getByRole("link", { name: "Consultar farmacias de turno", exact: true }).getAttribute("href"),
-    "https://colfarma.org.ar/contacto-filiales/#:~:text=CARLOS%20CASARES");
-  assert.equal(await desktop.locator("#servicios").getByRole("link", { name: "Alertas en la app oficial del SMN", exact: true }).getAttribute("href"),
-    "https://www.argentina.gob.ar/noticias/el-smn-presenta-su-aplicacion-para-telefonos-moviles");
+  assert.doesNotMatch(await desktop.locator("#servicios .section-intro").textContent(), /alertas/i);
   assert.equal(await desktop.locator("footer p").first().textContent(),
     "Creado por Andrés Milla y Lautaro Grondona.");
   assert.deepEqual(await desktop.locator(".credit a").evaluateAll(links => links.map(link => link.href)),

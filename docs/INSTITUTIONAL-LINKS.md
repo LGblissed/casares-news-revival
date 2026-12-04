@@ -6,7 +6,6 @@ Se comprobó la resolución DNS, HTTPS con validación de certificados, la caden
 
 | Acceso | Resultado | Decisión |
 | --- | --- | --- |
-| Alertas meteorológicas | `ws2.smn.gob.ar` no resolvió localmente. Un segundo resolutor devolvió el SOA de `smn.gob.ar` sin datos A, AAAA ni CNAME. La dirección publicada por Argentina.gob.ar en `www.smn.gob.ar/alertas` sí resolvió, pero mostró un desafío HTTP 403 tanto en la consulta directa como en Chrome. Ocurrió lo mismo con `/advertencias`. | Retirar el host obsoleto. Enlazar la ficha pública de la **app oficial del SMN**, abierta en Chrome y con enlaces comprobados a Android e iOS. La tarjeta indica el medio de consulta. [App oficial](https://www.argentina.gob.ar/noticias/el-smn-presenta-su-aplicacion-para-telefonos-moviles) · [Portada del SMN](https://www.argentina.gob.ar/smn) |
 | Farmacias de turno | HTTPS 200. La única cartelera visible es una imagen oficial de la semana del 28 de agosto al 3 de septiembre alojada en el directorio de agosto de 2023. En diciembre de 2026 está vencida. | Reemplazar por el contacto de la filial Carlos Casares que figura en el Colegio de Farmacéuticos provincial. El texto indica consulta. No se publica un turno vigente. [Cartelera municipal](https://casares.gob.ar/farmacias-de-turno/) · [Contacto oficial](https://colfarma.org.ar/contacto-filiales/#:~:text=CARLOS%20CASARES) |
 | Hospital Municipal Julio F. Ramos | HTTPS 200. La página del hospital ofrece acceso a estudios. La consulta con Python del portal de estudios detectó un problema de confianza del certificado en ese cliente. Chrome, con validación activa, abrió `Portal de Pacientes` con HTTP 200. El directorio municipal también lista el teléfono del hospital. | Conservar el enlace municipal. El resultado no verifica horarios, guardia ni disponibilidad de prestaciones. [Hospital](https://casares.gob.ar/hospital/) · [Directorio](https://casares.gob.ar/telefonos-utiles/#:~:text=HOSPITAL%20MUNICIPAL) |
 | Teléfonos útiles | HTTPS 200. El directorio contiene entradas de Hospital Municipal, Policía, Bomberos y Municipalidad. | Conservar. [Teléfonos](https://casares.gob.ar/telefonos-utiles/) |
@@ -15,7 +14,7 @@ Se comprobó la resolución DNS, HTTPS con validación de certificados, la caden
 | Boletín Oficial Municipal | HTTPS 200. El archivo ofrece números, fechas y enlaces PDF del Boletín Oficial. | Conservar el archivo municipal. [Boletín](https://boletin.casares.gob.ar/boletin-oficial/index.php) |
 | Gobierno Abierto | HTTPS 200. El portal está enlazado por el Municipio, identifica a Carlos Casares y presenta secciones de presupuesto, compras, obras y transparencia fiscal. | Conservar. [Gobierno Abierto](https://gobabierto.ar/carloscasares/) |
 
-El estado de las alertas para Carlos Casares quedó **sin verificar**. La ficha de la aplicación permite llegar al canal oficial. Su disponibilidad y la ausencia de datos del mapa no indican ausencia de alertas.
+La tarjeta de Meteorología se retiró de Servicios. En la auditoría anterior, `ws2.smn.gob.ar` carecía de direcciones DNS y el mapa vigente presentó un desafío HTTP 403. El estado de las alertas locales quedó indeterminado. Las noticias sobre acontecimientos meteorológicos relevantes siguen en el alcance de la cobertura local.
 
 ## Otros accesos
 
@@ -30,10 +29,10 @@ El estado de las alertas para Carlos Casares quedó **sin verificar**. La ficha 
 
 ## Verificación de la corrección
 
-Se generó la edición estática y pasaron las 13 pruebas de `node tests/site.test.mjs`. Chrome verificó las ocho tarjetas de Servicios, los dos destinos corregidos y la ausencia de desplazamiento horizontal en 1366 × 768 y 390 × 844 con touch emulado. El cambio de enlaces queda en local, como revisión separada de la activación del motor.
+La auditoría inicial verificó los destinos de las ocho tarjetas que existían entonces. La revisión posterior comparó la distribución, el orden y los destinos de los siete accesos en seis tamaños de pantalla y ambos temas en Chrome. En una prueba con una respuesta HTTP 503 de la edición, Servicios siguió disponible.
 
 ## Comprobación periódica
 
 Una verificación semanal acotada dentro de las ejecuciones existentes de Actions podría detectar DNS sin respuesta, problemas TLS y redirecciones repetidas a páginas genéricas o de acceso. Bastaría una lista fija de destinos y un resultado en el resumen del workflow. La comprobación debe quedar fuera del digest y del despliegue. Hace falta distinguir una restricción de acceso de un fallo repetido y reservar para revisión humana la vigencia de carteleras y la disponibilidad de alertas. Una prueba automática de HTTP habría aprobado la cartelera vencida.
 
-La automatización queda evaluada y sin activar. Esta corrección modifica los dos destinos confirmados y sus pruebas. La revisión de los enlaces y del cron de producción tiene resultados independientes.
+La automatización queda evaluada y sin activar. La revisión de los enlaces y del cron de producción tiene resultados independientes.

@@ -113,7 +113,6 @@ export function renderMesas(articles, cardFor, expanded, restoreArticle) {
 
 const icons = {
   Salud: "M12 5v14M5 12h14",
-  Meteorología: "M12 4 3 19h18L12 4Zm0 6v4m0 3h.01",
   Contacto: "M6.5 4h3l1.5 4-2 1.5a11 11 0 0 0 5.5 5.5l1.5-2 4 1.5v3a2 2 0 0 1-2.2 2A16 16 0 0 1 4.5 6.2 2 2 0 0 1 6.5 4Z",
   "Servicios públicos": "M7 19H4.8a1.5 1.5 0 0 1-1.3-2.2L6 12m11 7h2.2a1.5 1.5 0 0 0 1.3-2.2L18 12M9.5 5.5 11 3a1.5 1.5 0 0 1 2.6 0L16 7.5",
   default: "M7 3h7l5 5v13H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM14 3v5h5M9 13h6m-6 4h4",
