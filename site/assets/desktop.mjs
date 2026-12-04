@@ -294,9 +294,19 @@ export function createDesktopView(elements, navigate, getEdition, applySearch) {
     queryInput.focus();
   }
 
+  function closeSearch() {
+    dialog.close();
+    button.focus({ preventScroll: true });
+  }
+
   practical.querySelectorAll("[data-desk-route]").forEach(link => link.addEventListener("click", navigate));
   button.addEventListener("click", openSearch);
-  get("close-search").addEventListener("click", () => dialog.close());
+  get("close-search").addEventListener("click", closeSearch);
+  dialog.addEventListener("keydown", event => {
+    if (!dialog.open || event.key !== "Escape" || event.isComposing) return;
+    event.preventDefault();
+    closeSearch();
+  });
   queryInput.addEventListener("input", renderSearch);
   get("dialog-search-form").addEventListener("submit", event => {
     event.preventDefault();
