@@ -10,6 +10,8 @@
     "robotsMinutes": 360,
     "localScope": "mixed",
     "localCategories": ["Educación", "Bomberos", "Instituciones Locales", "Salud", "Niñez y Adolescencia", "Obras Públicas"],
+    "educationAudience": true,
+    "detailBudget": 2,
     "reuseMode": "general-interest-index",
     "reuseEvidence": "https://www.argentina.gob.ar/normativa/nacional/ley-11723-42755/actualizacion",
     "recentDays": 28
@@ -24,6 +26,8 @@
     "minutes": 30,
     "robotsMinutes": 360,
     "localScope": "mixed",
+    "educationAudience": true,
+    "detailBudget": 2,
     "reuseMode": "general-interest-index",
     "reuseEvidence": "https://www.argentina.gob.ar/normativa/nacional/ley-11723-42755/actualizacion",
     "recentDays": 28
@@ -38,6 +42,8 @@
     "minutes": 60,
     "robotsMinutes": 360,
     "localScope": "section",
+    "educationAudience": true,
+    "detailBudget": 2,
     "reuseMode": "general-interest-index",
     "reuseEvidence": "https://www.argentina.gob.ar/normativa/nacional/ley-11723-42755/actualizacion",
     "recentDays": 28
@@ -52,6 +58,8 @@
     "minutes": 60,
     "robotsMinutes": 360,
     "localScope": "mixed",
+    "educationAudience": true,
+    "detailBudget": 2,
     "reuseMode": "general-interest-index",
     "reuseEvidence": "https://www.argentina.gob.ar/normativa/nacional/ley-11723-42755/actualizacion",
     "recentDays": 28
@@ -64,6 +72,7 @@
     "kind": "notice",
     "trailingSlash": true,
     "acceptance": "ACTIVE",
+    "localScope": "municipal",
     "reuseMode": "official-headline-index",
     "reuseEvidence": "https://www.argentina.gob.ar/normativa/nacional/ley-11723-42755/actualizacion",
     "minutes": 180,
@@ -88,6 +97,7 @@
     "feed": "https://noticiasruta5.com/seccion/carlos-casares/",
     "format": "ruta5-section",
     "localScope": "section",
+    "educationAudience": true,
     "minutes": 30,
     "robotsMinutes": 360,
     "reuseMode": "general-interest-index",

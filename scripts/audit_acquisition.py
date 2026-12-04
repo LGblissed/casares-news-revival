@@ -27,10 +27,13 @@ def compare(sources, sample, records, states=None):
         counts = Counter(canonical_url(item["url"], source) for item in visible)
         by_url = {canonical_url(item["url"], source): item for item in visible}
         state = (states or {}).get(key, {})
+        observations = state.get("observations", {})
         delays = []
         report = {
             "probeStatus": state.get("status"),
             "lastFeedSelection": state.get("selection"),
+            "territorialDecisions": dict(Counter(entry["decision"]["verdict"] for entry in observations.values())),
+            "articleDetailRequests": state.get("detailRequests"),
             "sampleLocal": sum(item["eligible"] for item in reference),
             "sampleControls": sum(not item["eligible"] for item in reference),
             "acquired": 0, "curatedOnly": 0, "incorrectInclusions": 0, "duplicates": sum(count - 1 for count in counts.values()),
@@ -50,10 +53,12 @@ def compare(sources, sample, records, states=None):
                 continue
             if not item or item["via"] == item["url"]:
                 report["curatedOnly"] += bool(item)
+                decision = observations.get(url, {}).get("decision")
                 reason = "curated reference only" if item else (
                     f"source {state['status']}" if state.get("status") and state["status"] not in HEALTHY
+                    else decision["verdict"] if decision and decision["verdict"] != "include"
                     else "absent from the acquired snapshot; feed inclusion unknown")
-                report["omissions"].append({"url": url, "reason": reason})
+                report["omissions"].append({"url": url, "reason": reason, "territorialEvidence": decision})
                 continue
             report["acquired"] += 1
             date = normalize_date(expected["published"])

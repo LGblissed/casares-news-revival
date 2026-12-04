@@ -1,0 +1,190 @@
+{
+  "scope": "Muestra editorial de páginas originales de fechas distintas. Evalúa selección con metadatos transcritos y notas propias, independientemente de la ventana de vigencia.",
+  "records": [
+    {
+      "source": "casares-hoy",
+      "published": "2026-09-28",
+      "url": "https://casareshoy.com.ar/deportivo-casares-cosecho-importantes-resultados-en-el-torneo-de-mar-del-plata/",
+      "title": "Deportivo Casares cosechó importantes resultados en el torneo de Mar del Plata",
+      "tags": [
+        "Deportes"
+      ],
+      "context": "El club Deportivo Casares compite con formativas en Mar del Plata.",
+      "relevant": true,
+      "rationale": "participación",
+      "outsidePrimaryDiscovery": false
+    },
+    {
+      "source": "casares-hoy",
+      "published": "2026-11-19",
+      "url": "https://casareshoy.com.ar/la-escuela-n-25-se-consagro-campeona-provincial-y-obtuvo-la-medalla-de-oro/",
+      "title": "La Escuela N° 25 se consagró campeona provincial y obtuvo la medalla de oro",
+      "tags": [
+        "Educación"
+      ],
+      "context": "La Escuela N° 25 de Moctezuma intervino en los juegos provinciales en Mar del Plata.",
+      "relevant": true,
+      "rationale": "participación",
+      "outsidePrimaryDiscovery": false
+    },
+    {
+      "source": "casares-hoy",
+      "published": "2026-12-03",
+      "url": "https://casareshoy.com.ar/abren-las-inscripciones-para-las-carreras-del-instituto-superior-de-formacion-docente-y-tecnica/",
+      "title": "Abren las inscripciones para las carreras del Instituto Superior de Formación Docente y Técnica",
+      "tags": [
+        "Educación"
+      ],
+      "context": "Se publicó el calendario para inscribirse a las carreras del ciclo lectivo 2027.",
+      "relevant": true,
+      "rationale": "oportunidad de formación superior",
+      "outsidePrimaryDiscovery": false
+    },
+    {
+      "source": "casares-online",
+      "published": "2026-12-03",
+      "url": "https://casaresonline.com.ar/entregaron-mochilas-y-una-notebook-a-alumnos-del-cec-n-o-801/",
+      "title": "Entregaron mochilas y una notebook a alumnos del CEC N.º 801",
+      "tags": [
+        "Información General"
+      ],
+      "context": "Participó Marcos Rosenzuaig, inspector vinculado al distrito.",
+      "relevant": true,
+      "rationale": "institución y participante local",
+      "outsidePrimaryDiscovery": false
+    },
+    {
+      "source": "casares-online",
+      "published": "2026-12-03",
+      "url": "https://casaresonline.com.ar/la-justicia-ordeno-a-intendente-de-lincoln-a-explicar-que-hace-con-el-dinero-de-la-tasa-vial/",
+      "title": "La Justicia ordenó a intendente de Lincoln a explicar qué hace con el dinero de la tasa vial",
+      "tags": [
+        "Información General"
+      ],
+      "context": "Se trata del presupuesto del partido de Lincoln.",
+      "relevant": false,
+      "rationale": "jurisdicción ajena",
+      "outsidePrimaryDiscovery": false
+    },
+    {
+      "source": "casares-online",
+      "published": "2026-06-11",
+      "url": "https://casaresonline.com.ar/hondo-pesar-en-junin-por-el-fallecimiento-de-un-joven-de-18-anos-tras-descompensarse-en-un-partido-de-futbol/",
+      "title": "Hondo pesar en Junín por el fallecimiento de un joven de 18 años tras descompensarse en un partido de fútbol",
+      "tags": [
+        "Policiales"
+      ],
+      "context": "El caso y la escuela del joven corresponden a Junín.",
+      "relevant": false,
+      "rationale": "acontecimiento externo",
+      "outsidePrimaryDiscovery": false
+    },
+    {
+      "source": "casares-multimedios",
+      "published": "2026-12-01",
+      "url": "https://casaresmultimedios.com/luz-y-gas-el-gobierno-confirmo-que-uno-de-los-servicios-bajara-en-diciembre/",
+      "title": "Luz y gas: el Gobierno confirmó que uno de los servicios bajará en diciembre",
+      "tags": [
+        "Nacionales"
+      ],
+      "context": "Medidas nacionales y tarifas del AMBA, sin un hecho identificado en el partido.",
+      "relevant": false,
+      "rationale": "sin vínculo territorial explícito",
+      "outsidePrimaryDiscovery": false
+    },
+    {
+      "source": "portal-el-toro",
+      "published": "2023-02-16",
+      "url": "https://portaleltoro.com/2023/general/comenzo-la-inscripcion-al-cbc-y-uba-xxi/",
+      "title": "Comenzó la inscripción al CBC y UBA XXI",
+      "tags": [
+        "Información General"
+      ],
+      "context": "Apertura del trámite para el Ciclo Básico Común y la modalidad virtual de la Universidad de Buenos Aires.",
+      "relevant": true,
+      "rationale": "requisitos e inscripción superior",
+      "outsidePrimaryDiscovery": false
+    },
+    {
+      "source": "portal-el-toro",
+      "published": "2026-12-01",
+      "url": "https://portaleltoro.com/2026/politica/provincial/stadnik-participo-de-una-reunion-del-comite-de-cuenca-del-rio-salado/",
+      "title": "Stadnik participó de una reunión del comité de cuenca del Río Salado",
+      "tags": [
+        "Política",
+        "Provincial"
+      ],
+      "context": "Participó el intendente de Carlos Casares, Daniel Stadnik.",
+      "relevant": true,
+      "rationale": "afectación o participación municipal",
+      "outsidePrimaryDiscovery": false
+    },
+    {
+      "source": "ruta5",
+      "published": "2026-02-05",
+      "url": "https://noticiasruta5.com/nota/5248/sigue-abierta-la-inscripcion-para-carreras-a-distancia-de-la-unq-en-pehuajo/",
+      "title": "Sigue abierta la inscripción para carreras a distancia de la UNQ en Pehuajó",
+      "tags": [
+        "Pehuajó",
+        "Inscripciones"
+      ],
+      "context": "Carreras de la Universidad Nacional de Quilmes bajo modalidad a distancia.",
+      "relevant": true,
+      "rationale": "oportunidad en otra ciudad",
+      "outsidePrimaryDiscovery": true
+    },
+    {
+      "source": "ruta5",
+      "published": "2025-11-18",
+      "url": "https://noticiasruta5.com/nota/4743/sigue-abierta-la-inscripcion-para-las-carreras-de-la-uba-2026-en-el-crub/",
+      "title": "Sigue abierta la inscripción para las carreras de la UBA 2026 en el CRUB",
+      "tags": [
+        "Educación",
+        "Bragado"
+      ],
+      "context": "El centro universitario en Bragado admite postulaciones de alumnos de distintas ciudades.",
+      "relevant": true,
+      "rationale": "oportunidad en otra ciudad",
+      "outsidePrimaryDiscovery": true
+    },
+    {
+      "source": "ruta5",
+      "published": "2025-09-11",
+      "url": "https://noticiasruta5.com/nota/4179/juegos-bonaerenses-2025-primeros-pasajes-casarenses-a-mar-del-plata/",
+      "title": "Juegos Bonaerenses 2025: primeros pasajes casarenses a Mar del Plata",
+      "tags": [
+        "Deportes"
+      ],
+      "context": "Atletas casarenses clasificaron a la final provincial en Mar del Plata.",
+      "relevant": true,
+      "rationale": "participación fuera del partido",
+      "outsidePrimaryDiscovery": false
+    },
+    {
+      "source": "municipalidad",
+      "published": "2026-01-19",
+      "url": "https://casares.gob.ar/el-hospital-municipal-julio-f-ramos-recibio-una-importante-donacion-de-medicamentos/",
+      "title": "El Hospital Municipal “Julio F. Ramos” recibió una importante donación de medicamentos",
+      "tags": [
+        "Salud"
+      ],
+      "context": "El hospital local recibió una donación de medicamentos.",
+      "relevant": true,
+      "rationale": "institución sanitaria local",
+      "outsidePrimaryDiscovery": false
+    },
+    {
+      "source": "casares-online",
+      "published": "2026-12-03",
+      "url": "https://casaresonline.com.ar/diciembre-tendra-un-triple-fin-de-semana-largo/",
+      "title": "Diciembre tendrá un triple fin de semana largo",
+      "tags": [
+        "Información General"
+      ],
+      "context": "Calendario nacional de feriados sin un hecho local en esta publicación.",
+      "relevant": false,
+      "rationale": "sin vínculo territorial explícito",
+      "outsidePrimaryDiscovery": false
+    }
+  ]
+}

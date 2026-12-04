@@ -104,7 +104,9 @@ def restore_collectors(sources, active, seed, saved, baseline):
         # Recover rolling metadata from the delivered snapshot if the state ref
         # was lost. Curated references are merged independently below.
         previous_items = (item for item in baseline.get("articles", []) if item["source"] == key
-                          and item["via"] == source["feed"] and canonical_url(item["url"], source) == item["url"])
+                          and item["via"] == source["feed"] and canonical_url(item["url"], source) == item["url"]
+                          and prior.get("observations", {}).get(item["url"], {}).get("decision", {}).get("verdict")
+                          not in {"exclude", "uncertain"})
         articles = {item["url"]: item for item in previous_items}
         articles.update({item["url"]: item for item in state["articles"]})
         state["articles"] = ordered(articles.values())[:KEEP]
@@ -119,8 +121,11 @@ def build_candidate(sources, active, seed, agenda, states, now):
     curated = seed_state(sources, seed)
     for source in active:
         key = source["id"]
+        rejected = {url for url, entry in states[key].get("observations", {}).items()
+                    if entry["decision"]["verdict"] == "exclude"}
         articles = {item["url"]: item for item in curated[key]["articles"]
-                    if source.get("kind") != "notice" or current_article(item, source, now)}
+                    if item["url"] not in rejected and
+                    (source.get("kind") != "notice" or current_article(item, source, now))}
         articles.update({item["url"]: item for item in states[key]["articles"]
                          if item["via"] != item["url"] and current_article(item, source, now)})
         curated[key] = {**states[key], "articles": list(articles.values())}

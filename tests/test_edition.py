@@ -85,7 +85,7 @@ class EditionTests(unittest.TestCase):
 
     def test_explicit_geographic_filter(self):
         regional = {**SOURCE, "localKeywords": ["Carlos Casares", "Moctezuma"]}
-        body = RSS.replace(b"cultura</b>", b"cultura de Moctezuma</b>")
+        body = RSS.replace(b"cultura</b>", b"cultura en Moctezuma, partido de Carlos Casares</b>")
         matches = parse_feed(body, regional, NOW)
         self.assertEqual(len(matches), 1)
         self.assertIn("Moctezuma", matches[0]["title"])

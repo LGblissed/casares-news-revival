@@ -45,8 +45,16 @@ class AcquisitionTests(TestCase):
             for row in rows["ruta5"]
         ).encode()
         for row in rows["ruta5"]:
+            context = row["sampleContext"]
+            if "Diplomatura" in row["title"]:
+                context = "El acto se realizó en el Centro Universitario de Carlos Casares."
+            if "cierre de los Talleres" in row["title"]:
+                context = "El cierre cultural se realizó en Carlos Casares."
+            if "Stadnik" in row["title"]:
+                context = "Daniel Stadnik y el intendente de Nueve de Julio asistieron al encuentro."
             responses[row["url"]] = (
                 f'<meta property="article:published_time" content="{row["published"]}">'
+                f'<meta property="og:description" content="{escape(context)}">'
                 f'<h1>{escape(row["title"])}</h1><p>Unpublished body fixture.</p>'
             ).encode()
         calls = Counter()
@@ -57,7 +65,7 @@ class AcquisitionTests(TestCase):
                 return 404, {}, b""
             if kwargs["headers"].get("If-None-Match"):
                 return 304, {}, b""
-            return 200, {"ETag": '"1"'}, responses[url]
+            return 200, {"ETag": '"1"'}, responses.get(url, b"<html><head></head></html>")
 
         state, edition, incidents, _ = prepare(SOURCES, seed, agenda, {}, baseline, NOW, COMMIT, live=True, request=request)
         validate_snapshot(edition)
@@ -107,7 +115,7 @@ class AcquisitionTests(TestCase):
             if url == first:
                 return 200, {}, b"<h4>Carlos Casares | 3 dic 2026</h4><h1>Taller de ACCUDI</h1><h2>13:24 | Actividad</h2>"
             if url == second and not fail:
-                return 200, {}, b'<h1>Diplomatura</h1><h4>Carlos Casares | 2 dic 2026</h4>'
+                return 200, {}, b'<h1>Diplomatura en Carlos Casares</h1><h4>Carlos Casares | 2 dic 2026</h4>'
             if url == second:
                 raise SourceError("fixture timeout")
             self.fail(f"Unexpected destination {urlsplit(url).path}")

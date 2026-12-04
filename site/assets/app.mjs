@@ -1,11 +1,11 @@
-import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, verifyEdition } from "./model.mjs";
+import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, sectionArticles, verifyEdition } from "./model.mjs";
 import { formats, serialize } from "./semantic.mjs";
 
 const byId = id => document.getElementById(id);
 const elements = Object.fromEntries([
   "cover", "lead", "edition-date", "edition-status", "result-count", "filters", "search", "category",
   "source", "sort", "list", "empty", "empty-message", "recover", "more", "source-list", "format", "clear-filters",
-  "download", "export-status", "advanced-link", "avanzado", "new-edition",
+  "download", "export-status", "avanzado", "new-edition", "update-status", "edition-footer", "filter-toggle",
   "noticias", "news-heading", "agenda", "servicios", "events", "agenda-count", "agenda-empty",
   "agenda-date", "agenda-category", "agenda-period", "agenda-filters",
 ].map(id => [id, byId(id)]));
@@ -17,9 +17,15 @@ const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: zone, dateStyle: 
 const timeFormat = new Intl.DateTimeFormat("es-AR", { timeStyle: "short", timeZone: zone });
 const labels = { noticias: "Últimas noticias", ciudad: "Ciudad", cultura: "Cultura", deportes: "Deportes" };
 const navigation = [...document.querySelectorAll("[data-section]")];
-const phone = matchMedia("(max-width: 600px) and (pointer: coarse)");
-const allCategories = elements.category.options[0].textContent;
-const allSources = elements.source.options[0].textContent;
+const phone = matchMedia("(max-width: 760px), (max-width: 960px) and (max-height: 480px) and (orientation: landscape)");
+const editionBar = document.querySelector(".edition-bar");
+const coverImage = elements.cover.querySelector("img");
+const coverObserver = "IntersectionObserver" in window ? new IntersectionObserver(entries => {
+  if (!entries.some(entry => entry.isIntersecting)) return;
+  coverImage.src = coverImage.dataset.src;
+  coverObserver.disconnect();
+}, { rootMargin: "0px 0px -48px" }) : null;
+const filterFields = ["search", "category", "source", "sort", "agenda-date", "agenda-category", "agenda-period"];
 let edition;
 let sources = new Map();
 let visibleCount = PAGE_SIZE;
@@ -30,6 +36,9 @@ let activeReadingKey;
 let pendingEdition;
 let currentSection = "noticias";
 let lastSuccessfulLoad = 0;
+let filterOpen = false;
+let initialReading;
+let displayedDay;
 
 function node(tag, value, className) {
   const element = document.createElement(tag);
@@ -48,21 +57,49 @@ function timestamp(value) {
   return new Date(value.length === 10 ? value + "T12:00:00-03:00" : value);
 }
 
-function story(article, featured = false) {
+function publicationLabel(value, today, yesterday) {
+  const date = timestamp(value);
+  const localDay = dayFormat.format(date);
+  const relative = localDay === today ? "Hoy" : localDay === yesterday ? "Ayer" : "";
+  return relative ? `${relative}, ${shortDate.format(date)}` : shortDate.format(date);
+}
+
+function publicationDate(value, localDates) {
+  const element = node("time", publicationLabel(value, ...localDates));
+  element.dateTime = value;
+  element.title = fullDate.format(timestamp(value));
+  return element;
+}
+
+function localDays() {
+  const now = Date.now();
+  return [dayFormat.format(now), dayFormat.format(now - day)];
+}
+
+function refreshPublicationLabels() {
+  const dates = localDays();
+  if (dates[0] === displayedDay) return;
+  for (const time of document.querySelectorAll(".story-meta time")) {
+    time.textContent = publicationLabel(time.dateTime, ...dates);
+  }
+  displayedDay = dates[0];
+}
+
+function story(article, localDates, featured = false) {
   const section = node("p", article.kind === "notice" ? "Comunicado oficial" : article.category, "label");
   const heading = node(featured ? "h2" : "h3");
   heading.append(anchor(article.title, article.url));
   const publisher = sources.get(article.source);
   const meta = node("p", null, "byline story-meta");
-  const date = node("time", shortDate.format(timestamp(article.published)));
-  date.dateTime = article.published;
-  meta.append(anchor(publisher.name, publisher.url, "source-tag"), date);
+  const source = phone.matches ? node("span", publisher.name, "source-tag")
+    : anchor(publisher.name, publisher.url, "source-tag");
+  meta.append(source, publicationDate(article.published, localDates));
   return [section, heading, meta];
 }
 
-function storyCard(article) {
+function storyCard(article, localDates) {
   const card = node("article", null, article.kind === "notice" ? "story notice" : "story");
-  card.append(...story(article));
+  card.append(...story(article, localDates));
   return card;
 }
 
@@ -73,24 +110,32 @@ function showEmpty(message, button) {
   elements.recover.hidden = !button;
 }
 
-function updateMobileFilters() {
-  const active = phone.matches && Boolean(elements.search.value.trim() || elements.category.value ||
-    elements.source.value || elements.sort.value === "oldest");
-  elements["clear-filters"].hidden = !active;
-  elements.filters.classList.toggle("has-clear", active);
+function updateFilterControls() {
+  const count = [elements.category.value, elements.source.value, elements.sort.value === "oldest"].filter(Boolean).length;
+  elements["filter-toggle"].textContent = count ? `Filtros (${count})` : "Filtros";
+  elements["filter-toggle"].setAttribute("aria-expanded", String(filterOpen));
+  elements["clear-filters"].hidden = !phone.matches || !(count || elements.search.value.trim());
 }
 
 function arrangeMobile() {
   if (phone.matches) {
-    elements.filters.after(elements.cover);
-    elements.category.options[0].textContent = "Categoría";
-    elements.source.options[0].textContent = "Medio";
-  } else if (elements.cover.parentElement === elements.noticias) {
+    elements.noticias.after(elements.cover);
+    elements["edition-footer"].append(elements["edition-date"]);
+    coverImage.fetchPriority = "low";
+  } else {
     elements.noticias.before(elements.cover);
-    elements.category.options[0].textContent = allCategories;
-    elements.source.options[0].textContent = allSources;
+    editionBar.prepend(elements["edition-date"]);
+    coverImage.fetchPriority = "high";
   }
-  updateMobileFilters();
+  if (!coverImage.hasAttribute("src")) {
+    if (phone.matches && coverObserver) coverObserver.observe(elements.cover);
+    else {
+      coverObserver?.disconnect();
+      coverImage.src = coverImage.dataset.src;
+    }
+  }
+  if (edition) renderArticles();
+  else updateFilterControls();
 }
 
 function titleLink(card) {
@@ -102,6 +147,10 @@ function readingPosition() {
   const story = [...elements.list.children].find(card => card.getBoundingClientRect().bottom > 0);
   if (!story) return null;
   return { href: titleLink(story).href, top: story.getBoundingClientRect().top };
+}
+
+function storyList() {
+  return phone.matches || elements.cover.hidden ? exportArticles : exportArticles.slice(1);
 }
 
 function renderArticles(anchorUrl) {
@@ -118,20 +167,23 @@ function renderArticles(anchorUrl) {
   const [featured] = exportArticles;
   const showCover = !!featured && !filtered && currentSection === "noticias";
   elements.cover.hidden = !showCover;
-  elements.lead.replaceChildren(...(showCover ? story(featured, true) : []));
-  const collection = showCover ? exportArticles.slice(1) : exportArticles;
+  const dates = localDays();
+  displayedDay = dates[0];
+  elements.lead.hidden = phone.matches;
+  elements.lead.replaceChildren(...(showCover && !phone.matches ? story(featured, dates, true) : []));
+  const collection = storyList();
   if (anchorUrl) {
     visibleCount = Math.max(visibleCount, collection.findIndex(article => article.url === anchorUrl) + 1);
   }
   const page = pageArticles(collection, visibleCount);
-  elements.list.replaceChildren(...page.articles.map(storyCard));
+  elements.list.replaceChildren(...page.articles.map(article => storyCard(article, dates)));
   elements.list.setAttribute("aria-busy", "false");
   elements.more.hidden = !page.hasMore;
   elements.download.disabled = !exportArticles.length;
   elements["export-status"].textContent = "";
   const count = exportArticles.length;
   elements["result-count"].textContent = searching ? (count === 1 ? "1 noticia" : `${count} noticias`) : "";
-  updateMobileFilters();
+  updateFilterControls();
   elements.empty.hidden = !!count;
   if (!count) {
     if (filtered) showEmpty("No hay noticias que coincidan con estos filtros.", "Limpiar filtros");
@@ -178,7 +230,23 @@ function renderAgenda() {
   }));
 }
 
-function selectSection(section) {
+function sectionHeading() {
+  if (currentSection === "agenda") return byId("agenda-heading");
+  if (currentSection === "servicios") return byId("services-heading");
+  return elements["news-heading"];
+}
+
+function updateNewsOptions() {
+  if (!edition) return;
+  const articles = sectionArticles(edition.articles, currentSection);
+  const categories = [...new Set(articles.map(article => article.category))].sort((a, b) => a.localeCompare(b, "es-AR"));
+  const publishers = new Set(articles.map(article => article.source));
+  setOptions(elements.category, categories.map(name => [name, name]));
+  setOptions(elements.source, edition.sources.filter(source => publishers.has(source.id)).map(source => [source.id, source.name]));
+  elements.category.closest("label").hidden = currentSection === "deportes" || currentSection === "cultura";
+}
+
+function selectSection(section, saved) {
   currentSection = section;
   const news = Object.hasOwn(labels, section);
   elements.noticias.hidden = !news;
@@ -189,18 +257,48 @@ function selectSection(section) {
     else link.removeAttribute("aria-current");
   });
   if (news) elements["news-heading"].textContent = labels[section];
+  updateNewsOptions();
+  if (saved) {
+    if (edition) restoreFilters(saved);
+    else initialReading = saved;
+  }
   if (edition) renderArticles();
   if (section === "agenda") renderAgenda();
   elements.avanzado.hidden = !news;
 }
 
-function useHash() {
-  const section = location.hash.slice(1);
-  if (navigation.some(link => link.dataset.section === section)) {
-    if (!phone.matches || currentSection !== section) selectSection(section);
+function captureReading() {
+  return { section: currentSection, scroll: window.scrollY, count: visibleCount, filterOpen,
+    values: Object.fromEntries(filterFields.map(id => [id, elements[id].value])) };
+}
+
+function restoreFilters(saved) {
+  for (const id of filterFields) {
+    const control = elements[id];
+    const value = saved.values[id];
+    if (typeof value === "string" &&
+        (control.tagName !== "SELECT" || [...control.options].some(option => option.value === value))) control.value = value;
   }
-  else if (phone.matches && !section && currentSection !== "noticias") selectSection("noticias");
-  else if (section === "avanzado") {
+  visibleCount = saved.count;
+  filterOpen = saved.filterOpen;
+}
+
+function resetNewsFilters() {
+  elements.filters.reset();
+  visibleCount = PAGE_SIZE;
+  filterOpen = false;
+}
+
+function useHash(saved) {
+  const section = location.hash.slice(1);
+  const route = saved?.section || navigation.find(link => link.dataset.section === section)?.dataset.section;
+  if (route || !section) {
+    const next = route || "noticias";
+    if (currentSection !== next) resetNewsFilters();
+    if (saved || currentSection !== next) selectSection(next, saved);
+    if (saved && edition) window.scrollTo(0, saved.scroll);
+  }
+  if (section === "avanzado") {
     if (!Object.hasOwn(labels, currentSection)) selectSection("noticias");
     elements.avanzado.open = true;
   } else if (section === "fuentes") {
@@ -210,29 +308,35 @@ function useHash() {
 
 for (const link of navigation) {
   link.addEventListener("click", event => {
-    const mobileNavigation = phone.matches;
-    if (mobileNavigation && (event.defaultPrevented || event.button !== 0 || event.metaKey ||
-        event.ctrlKey || event.shiftKey || event.altKey)) return;
-    if (currentSection !== link.dataset.section) {
-      elements.filters.reset();
-      visibleCount = PAGE_SIZE;
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const next = link.dataset.section;
+    if (location.hash !== link.hash) {
+      history.replaceState({ reading: captureReading() }, "");
+      history.pushState(null, "", link.hash);
     }
-    if (!mobileNavigation || currentSection !== link.dataset.section) selectSection(link.dataset.section);
-    if (mobileNavigation) {
-      event.preventDefault();
-      if (location.hash !== link.hash) history.pushState(null, "", link.hash);
-      const target = Object.hasOwn(labels, currentSection) ? elements.noticias : byId(currentSection);
-      target.focus({ preventScroll: true });
-      target.scrollIntoView();
+    if (currentSection !== next) {
+      resetNewsFilters();
+      selectSection(next);
     }
+    sectionHeading().focus({ preventScroll: true });
+    if (phone.matches) window.scrollTo(0, 0);
+    else (Object.hasOwn(labels, currentSection) ? elements.noticias : byId(currentSection)).scrollIntoView();
   });
 }
 arrangeMobile();
 if (typeof phone.addEventListener === "function") phone.addEventListener("change", arrangeMobile);
 else phone.addListener?.(arrangeMobile);
 selectSection("noticias");
-useHash();
-window.addEventListener("hashchange", useHash);
+useHash(history.state?.reading);
+history.scrollRestoration = "manual";
+window.addEventListener("popstate", event => {
+  useHash(event.state?.reading);
+  if (event.state?.reading || navigation.some(link => link.hash === location.hash) || !location.hash) {
+    sectionHeading().focus({ preventScroll: true });
+  }
+});
+window.addEventListener("pagehide", () => history.replaceState({ reading: captureReading() }, ""));
 elements["agenda-filters"].addEventListener("submit", event => event.preventDefault());
 elements["agenda-filters"].addEventListener("input", renderAgenda);
 
@@ -244,16 +348,18 @@ function setOptions(select, options) {
 
 function updateMetadata(updateSources = true) {
   const acquired = edition.deployment?.hasLive ?? edition.sources.some(source => source.lastSuccess);
-  const date = acquired ? edition.deployment?.publishedAt || edition.lastAttempt || edition.seedDate : edition.seedDate;
-  elements["edition-date"].textContent = `Edición del ${fullDate.format(timestamp(date))}`;
-  elements["edition-date"].dateTime = date;
-  elements["edition-date"].hidden = false;
+  const date = acquired ? edition.deployment?.publishedAt : edition.seedDate;
+  elements["edition-date"].hidden = !date;
+  if (date) {
+    elements["edition-date"].textContent = `Edición del ${fullDate.format(timestamp(date))}`;
+    elements["edition-date"].dateTime = date;
+  }
   if (!acquired) {
     elements["edition-status"].textContent = edition.lastAttempt
       ? "Edición de respaldo · Fuentes sin conexión" : "Edición de respaldo";
   } else {
-    const newest = edition.articles[0]?.published || date;
-    elements["edition-status"].textContent = Date.now() - timestamp(newest) > 7 * day
+    const newest = edition.articles[0]?.published;
+    elements["edition-status"].textContent = newest && Date.now() - timestamp(newest) > 7 * day
       ? "Las últimas noticias de esta edición pueden estar desactualizadas." : "";
   }
   if (updateSources) {
@@ -276,23 +382,25 @@ function applyEdition(candidate, anchorUrl) {
   activeReadingKey = candidate.key;
   pendingEdition = undefined;
   elements["new-edition"].hidden = true;
+  elements["update-status"].textContent = "";
   updateMetadata();
   if (!changed) return;
 
-  const categories = [...new Set(edition.articles.map(article => article.category))].sort((a, b) =>
-    a.localeCompare(b, "es-AR"));
-  setOptions(elements.category, categories.map(name => [name, name]));
-  const articleSources = new Set(edition.articles.map(article => article.source));
-  setOptions(elements.source, edition.sources.filter(source => articleSources.has(source.id)).map(source => [source.id, source.name]));
+  updateNewsOptions();
   elements.filters.hidden = !edition.articles.length;
   const eventCategories = [...new Set((edition.events ?? []).map(event => event.category))].sort((a, b) => a.localeCompare(b, "es-AR"));
   setOptions(elements["agenda-category"], eventCategories.map(category => [category, category]));
   elements["agenda-filters"].hidden = !eventCategories.length;
+  const saved = initialReading;
+  initialReading = undefined;
+  if (saved) restoreFilters(saved);
   renderArticles(anchorUrl);
   renderAgenda();
+  if (saved) window.scrollTo(0, saved.scroll);
 }
 
 async function loadEdition() {
+  refreshPublicationLabels();
   if (loading) return;
   loading = true;
   if (!edition) {
@@ -319,6 +427,7 @@ async function loadEdition() {
       lastSuccessfulLoad = Date.now();
       pendingEdition = undefined;
       elements["new-edition"].hidden = true;
+      elements["update-status"].textContent = "";
       updateMetadata(!phone.matches);
       return;
     }
@@ -328,7 +437,7 @@ async function loadEdition() {
     if (edition && (edition.articles.length || edition.events?.length) && candidate.key !== activeReadingKey) {
       pendingEdition = candidate;
       elements["new-edition"].hidden = false;
-      const status = elements["edition-status"];
+      const status = elements["update-status"];
       if (status.textContent !== "Nueva edición disponible") status.textContent = "Nueva edición disponible";
       return;
     }
@@ -370,18 +479,20 @@ elements.filters.addEventListener("input", () => {
   visibleCount = PAGE_SIZE;
   renderArticles();
 });
+elements["filter-toggle"].addEventListener("click", () => {
+  filterOpen = !filterOpen;
+  updateFilterControls();
+});
 elements["clear-filters"].addEventListener("click", () => {
-  elements.filters.reset();
-  visibleCount = PAGE_SIZE;
+  resetNewsFilters();
   renderArticles();
-  elements.noticias.focus({ preventScroll: true });
+  elements["filter-toggle"].focus({ preventScroll: true });
 });
 elements.recover.addEventListener("click", () => {
   if (!edition || !edition.articles.length) {
     void loadEdition();
   } else {
-    elements.filters.reset();
-    visibleCount = PAGE_SIZE;
+    resetNewsFilters();
     renderArticles();
     elements.search.focus();
   }
@@ -390,19 +501,15 @@ elements.more.addEventListener("click", () => {
   const offset = visibleCount;
   visibleCount += PAGE_SIZE;
   // Keep existing nodes so keyboard focus and reading position survive pagination.
-  const list = elements.cover.hidden ? exportArticles : exportArticles.slice(1);
+  const list = storyList();
   const newArticles = list.slice(offset, visibleCount);
+  const dates = localDays();
   for (const article of newArticles) {
-    elements.list.append(storyCard(article));
+    elements.list.append(storyCard(article, dates));
   }
   elements.more.hidden = list.length <= visibleCount;
   elements.list.children[offset]?.querySelector("a").focus();
 });
-elements["advanced-link"].addEventListener("click", () => {
-  if (!Object.hasOwn(labels, currentSection)) selectSection("noticias");
-  elements.avanzado.open = true;
-});
-
 elements.download.addEventListener("click", () => {
   const format = elements.format.value;
   const { mime, extension } = formats[format];

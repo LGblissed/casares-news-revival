@@ -1,15 +1,19 @@
-[CmdletBinding()]
-param([switch]$CheckSchedule)
+[CmdletBinding(DefaultParameterSetName='Publish')]
+param(
+    [Parameter(Mandatory, ParameterSetName='Schedule')][switch]$CheckSchedule,
+    [Parameter(Mandatory, ParameterSetName='Prepare')][switch]$PrepareOnly
+)
 
 $ErrorActionPreference = 'Stop'
 $repo = 'LGblissed/casares-news-revival'
 $repoUrl = "https://github.com/$repo"
 $web = 'https://lgblissed.github.io/casares-news-revival/'
-$baseline = 'f90d2a8c1f35e90ee16fbee5a5c53a60b6e22588'
+$baseline = 'a2a232e5af3725d8d85c558e0da5c801db0b0e5a'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $job = Join-Path $root ('.preview/production-' + [Guid]::NewGuid().ToString('N'))
 $checkout = Join-Path $job 'checkout'
-$result = [ordered]@{ commit = $null; ci = $null; live = $null; schedule = $null; checkpoint = $null; web = $null; error = $null }
+$result = [ordered]@{ mode = $PSCmdlet.ParameterSetName; baseline = $baseline; commit = $null;
+    ci = $null; live = $null; schedule = $null; checkpoint = $null; web = $null; error = $null }
 
 function Run([string]$program, [string[]]$arguments) {
     & $program @arguments
@@ -107,11 +111,28 @@ function Check-Production([int]$minutes) {
 }
 
 function Check-ScheduledRun([DateTimeOffset]$afterCi) {
-    $query = "repos/$repo/actions/workflows/pages.yml/runs?event=schedule&branch=main&head_sha=$($result.commit)&per_page=10"
-    $runs = (Api $query).workflow_runs
-    $result.schedule = [ordered]@{ url = $null; conclusion = 'pending' }
+    $workflowPath = "repos/$repo/actions/workflows/pages.yml"
+    $workflow = Api $workflowPath
+    $variables = Api "repos/$repo/actions/variables"
+    $liveEnabled = [bool]($variables.variables | Where-Object { $_.name -eq 'CASARES_LIVE' -and $_.value -ceq 'true' })
+    $runs = (Api "${workflowPath}/runs?event=schedule&per_page=20").workflow_runs
+    $latest = $runs | Select-Object -First 1
+    $result.schedule = [ordered]@{
+        url = $null; conclusion = 'pending'; reason = $null; workflowState = $workflow.state;
+        liveEnabled = $liveEnabled; afterCi = $afterCi.ToUniversalTime().ToString('o'); latest = $null
+    }
+    if ($latest) {
+        $result.schedule.latest = [ordered]@{ url = $latest.html_url; commit = $latest.head_sha; at = $latest.created_at }
+    }
+    if ($workflow.state -ne 'active' -or !$liveEnabled) {
+        $result.schedule.conclusion = 'disabled'
+        $result.schedule.reason = if ($workflow.state -ne 'active') { "Pages workflow state: $($workflow.state)." }
+            else { 'CASARES_LIVE is not set to true.' }
+        Write-Host "Automatic collection: disabled. $($result.schedule.reason)"
+        return
+    }
     foreach ($run in $runs) {
-        if ($run.head_sha -ne $result.commit -or $run.event -ne 'schedule' -or
+        if ($run.head_branch -ne 'main' -or $run.head_sha -ne $result.commit -or $run.event -ne 'schedule' -or
             [DateTimeOffset]$run.created_at -lt $afterCi) { continue }
         if (!$result.schedule.url) {
             $result.schedule.url = $run.html_url
@@ -125,13 +146,29 @@ function Check-ScheduledRun([DateTimeOffset]$afterCi) {
             ($_.steps | Where-Object { $_.name -eq 'Collect, persist and compare public editions' -and $_.conclusion -eq 'success' })
         } | Select-Object -First 1
         if ($collector) {
-            $result.schedule = [ordered]@{ url = $run.html_url; conclusion = 'success' }
+            $result.schedule.url = $run.html_url
+            $result.schedule.conclusion = 'success'
             Write-Host "Automatic collection verified: $($run.html_url)"
             return
         }
     }
-    Write-Host "Automatic collection: $($result.schedule.conclusion). Use -CheckSchedule again after GitHub runs it."
-    if ($result.schedule.url) { Write-Host $result.schedule.url }
+    if ($result.schedule.url) {
+        if ($result.schedule.conclusion -eq 'collection-unverified') {
+            $result.schedule.reason = 'The workflow finished, but the collection step did not complete successfully.'
+        }
+        Write-Host "Automatic collection: $($result.schedule.conclusion). $($result.schedule.url)"
+        if ($result.schedule.reason) { Write-Host $result.schedule.reason }
+        return
+    }
+    if (!$latest) {
+        $result.schedule.reason = 'GitHub has not recorded a scheduled run for Pages.'
+    } elseif ($latest.head_sha -ne $result.commit -or $latest.head_branch -ne 'main') {
+        $result.schedule.reason = "The latest scheduled run used a different revision or branch. $($latest.html_url)"
+    } else {
+        $result.schedule.reason = "The latest scheduled run was created before CI verified this revision. $($latest.html_url)"
+    }
+    Write-Host "Automatic collection: pending. $($result.schedule.reason)"
+    Write-Host "Pages workflow is active and CASARES_LIVE is true. Looking for runs after $($result.schedule.afterCi) (UTC)."
 }
 
 function Check-Checkpoint {
@@ -174,10 +211,12 @@ try {
     }
     Run git @('clone', '--single-branch', '--branch', 'main', '--no-tags', '-c', 'core.autocrlf=false', "$repoUrl.git", $checkout)
     Run git @('-C', $checkout, 'merge-base', '--is-ancestor', $baseline, 'HEAD')
-    $paths = @('README.md', 'edition.py', 'data/sources.json', 'docs/SOURCE-REGISTRY.md', 'docs/START_HERE.md',
-        'docs/ACQUISITION.md', 'scripts/Activate-Production.ps1', 'scripts/audit_acquisition.py',
-        'scripts/production.py', 'tests/test_acquisition.py', 'tests/test_production.py',
-        'tests/fixtures/acquisition-sample.json')
+    $paths = @('.github/workflows/pages.yml', 'README.md', 'edition.py', 'data/sources.json', 'data/territory.json', 'docs/ACQUISITION.md',
+        'docs/CONTEXTUAL-ACQUISITION.md', 'scripts/Activate-Production.ps1', 'scripts/audit_acquisition.py',
+        'scripts/audit_context.py', 'scripts/production.py', 'scripts/territorial.py', 'tests/test_acquisition.py',
+        'tests/test_edition.py', 'tests/test_territorial.py', 'tests/fixtures/context-sample.json',
+        'site/index.html', 'site/assets/app.mjs', 'site/assets/model.mjs', 'site/assets/style.css',
+        'tests/browser.mjs', 'tests/site.test.mjs', 'docs/EXPERIENCIA.md', 'docs/FINAL-RELEASE-REPORT.md')
     $changed = @()
     foreach ($path in $paths) {
         $source = Join-Path $root $path
@@ -200,13 +239,19 @@ try {
         $null = New-Item -ItemType Directory -Path $hooks
         $email = "$($user.id)+LGblissed@users.noreply.github.com"
         Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'user.name=LGblissed',
-            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Collect current local reporting from the priority publishers')
-        Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'push.followTags=false',
-            '-c', 'credential.https://github.com.helper=', '-c', 'credential.https://github.com.helper=!gh auth git-credential',
-            'push', "$repoUrl.git", 'HEAD:refs/heads/main')
+            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Refine mobile reading and integrate contextual acquisition')
+        if (!$PrepareOnly) {
+            Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'push.followTags=false',
+                '-c', 'credential.https://github.com.helper=', '-c', 'credential.https://github.com.helper=!gh auth git-credential',
+                'push', "$repoUrl.git", 'HEAD:refs/heads/main')
+        }
     }
     $result.commit = Run git @('-C', $checkout, 'rev-parse', 'HEAD')
     Save-Result
+    if ($PrepareOnly) {
+        Write-Host "Prepared $($result.commit) locally in $checkout."
+        return
+    }
     Write-Host "Checking CI for $($result.commit)."
     $ciId = Find-Run 'ci.yml' 'push' 5
     $ciRun = Wait-Run 'ci' $ciId

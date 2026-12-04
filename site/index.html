@@ -38,6 +38,7 @@
       <time id="edition-date" hidden></time>
       <div class="edition-tools">
         <p id="edition-status" class="edition-status" role="status">Cargando la edición…</p>
+        <p id="update-status" class="sr-only" role="status"></p>
         <button type="button" id="new-edition" class="outline" hidden>Ver nueva edición</button>
       </div>
     </div>
@@ -45,7 +46,7 @@
   <main class="container">
     <section class="cover" aria-label="Portada" id="cover" hidden>
       <figure>
-        <img src="assets/cover-casares.webp"
+        <img data-src="assets/cover-casares.webp"
           alt="Cartel de Carlos Casares junto a la estación, con girasoles y vías al atardecer"
           width="1008" height="567" fetchpriority="high" loading="lazy">
         <figcaption>Ilustración editorial · Carlos Casares al atardecer.</figcaption>
@@ -54,7 +55,7 @@
     </section>
     <section id="noticias" aria-labelledby="news-heading" tabindex="-1">
       <div class="section-heading">
-        <h2 id="news-heading">Últimas noticias</h2>
+        <h2 id="news-heading" tabindex="-1">Últimas noticias</h2>
         <p id="result-count" role="status"></p>
       </div>
       <form id="filters" class="filters" role="search" aria-label="Buscar y filtrar noticias" hidden>
@@ -62,12 +63,15 @@
           <span aria-hidden="true">⌕</span>
           <input type="search" id="search" placeholder="Buscar titulares…" maxlength="160" enterkeyhint="search">
         </label>
-        <label><span class="sr-only">Categoría</span><select id="category"><option value="">Todas las categorías</option></select></label>
-        <label><span class="sr-only">Medio</span><select id="source"><option value="">Todos los medios</option></select></label>
-        <label class="filter-sort"><span class="sr-only">Orden cronológico</span>
-          <select id="sort"><option value="newest">Más recientes</option><option value="oldest">Más antiguas</option></select>
-        </label>
-        <button type="button" id="clear-filters" class="outline" aria-label="Limpiar búsqueda y filtros" hidden>Limpiar</button>
+        <button type="button" id="filter-toggle" class="outline" aria-expanded="false" aria-controls="filter-options">Filtros</button>
+        <div id="filter-options">
+          <label><span class="sr-only">Categoría</span><select id="category"><option value="">Todas las categorías</option></select></label>
+          <label><span class="sr-only">Medio</span><select id="source"><option value="">Todos los medios</option></select></label>
+          <label class="filter-sort"><span class="sr-only">Orden cronológico</span>
+            <select id="sort"><option value="newest">Más recientes</option><option value="oldest">Más antiguas</option></select>
+          </label>
+          <button type="button" id="clear-filters" class="outline" aria-label="Limpiar búsqueda y filtros" hidden>Limpiar</button>
+        </div>
       </form>
       <div id="list" class="articles" aria-busy="true"></div>
       <div id="empty" class="empty" hidden>
@@ -78,7 +82,7 @@
       <noscript><p class="empty">Activá JavaScript para consultar la edición y descargar los datos.</p></noscript>
     </section>
     <section id="agenda" aria-labelledby="agenda-heading" tabindex="-1">
-      <div class="section-heading"><h2 id="agenda-heading">Agenda</h2><p id="agenda-count" role="status"></p></div>
+      <div class="section-heading"><h2 id="agenda-heading" tabindex="-1">Agenda</h2><p id="agenda-count" role="status"></p></div>
       <form id="agenda-filters" class="filters agenda-filters" aria-label="Filtrar agenda" hidden>
         <label>Fecha <input type="date" id="agenda-date"></label>
         <label>Categoría <select id="agenda-category"><option value="">Todas</option></select></label>
@@ -89,7 +93,7 @@
       <p class="section-links"><a href="https://si-cc.org/actividades/">Actividades de la Sociedad Israelita</a> · <a href="https://www.instagram.com/culturacasares/">Cultura Casares</a></p>
     </section>
     <section id="servicios" aria-labelledby="services-heading" tabindex="-1">
-      <div class="section-heading"><h2 id="services-heading">Servicios</h2></div>
+      <div class="section-heading"><h2 id="services-heading" tabindex="-1">Servicios</h2></div>
       <p class="section-intro">Consultá los canales oficiales para confirmar turnos, horarios y alertas.</p>
       <div class="articles service-list">
         <article class="story"><p class="label">Salud</p><h3><a href="https://casares.gob.ar/farmacias-de-turno/">Farmacias de turno</a></h3><p class="byline">Municipalidad de Carlos Casares</p></article>
@@ -107,7 +111,7 @@
       <ul id="source-list"></ul>
     </details>
     <details id="avanzado" class="advanced">
-      <summary>Datos y exportación semántica</summary>
+      <summary>Datos de la edición</summary>
       <p>Descargá las noticias que coinciden con los filtros y sus datos de procedencia.</p>
       <div class="export">
         <label for="format">Formato</label>
@@ -125,10 +129,9 @@
   </main>
   <footer class="container">
     <div><p class="credit">Creado por <a href="https://github.com/Pastorsin">Andrés Milla</a> y <a href="https://github.com/LGblissed">Lautaro Grondona</a>.</p>
-      <p class="credits-note">Índice local independiente.</p></div>
+      <p class="credits-note">Índice local independiente.</p><div id="edition-footer"></div></div>
     <nav class="footer-links" aria-label="Información del proyecto">
       <a href="#fuentes">Fuentes</a>
-      <a href="#avanzado" id="advanced-link">Datos</a>
       <a id="report-link" hidden>Reportar un error</a>
       <a href="https://pastorsin.github.io/casares-news/">Edición original</a>
     </nav>

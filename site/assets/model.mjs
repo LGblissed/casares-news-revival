@@ -17,17 +17,21 @@ export function publicationTime(value) {
   return Date.parse(value);
 }
 
+export function sectionArticles(articles, section) {
+  if (section === "ciudad") return articles.filter(article => !["Cultura", "Deportes"].includes(article.category));
+  if (section === "cultura") return articles.filter(article => article.category === "Cultura");
+  if (section === "deportes") return articles.filter(article => article.category === "Deportes");
+  return articles;
+}
+
 export function filterArticles(articles, sources, filters) {
   const words = searchable(filters.query).trim().split(/\s+/u).filter(Boolean);
-  const filtered = articles.filter(article => {
-    if (filters.section === "ciudad" && ["Cultura", "Deportes"].includes(article.category)) return false;
-    if (filters.section === "cultura" && article.category !== "Cultura") return false;
-    if (filters.section === "deportes" && article.category !== "Deportes") return false;
+  const filtered = sectionArticles(articles, filters.section).filter(article => {
     if (filters.category && article.category !== filters.category) return false;
     if (filters.source && article.source !== filters.source) return false;
-    return words.every(word => searchable(
-      `${article.title} ${article.category} ${sources.get(article.source).name}`
-    ).includes(word));
+    if (!words.length) return true;
+    const text = searchable(`${article.title} ${article.category} ${sources.get(article.source).name}`);
+    return words.every(word => text.includes(word));
   });
   const direction = filters.order === "oldest" ? 1 : -1;
   return filtered.sort((a, b) => direction *

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, publicationTime, readingKey, verifyEdition } from "../site/assets/model.mjs";
+import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, publicationTime, readingKey, sectionArticles, verifyEdition } from "../site/assets/model.mjs";
 import { formats, serialize } from "../site/assets/semantic.mjs";
 
 const edition = JSON.parse(readFileSync(new URL("../dist/news.json", import.meta.url), "utf8"));
@@ -15,7 +15,8 @@ test("the built site uses the single local Casares cover", () => {
   assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
   assert.equal(bytes.toString("ascii", 8, 12), "WEBP");
   const html = readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
-  assert.deepEqual([...html.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g)].map(match => match[1]), ["assets/cover-casares.webp"]);
+  assert.deepEqual([...html.matchAll(/<img\b[^>]*\sdata-src="([^"]+)"/g)].map(match => match[1]), ["assets/cover-casares.webp"]);
+  assert.doesNotMatch(html, /<img\b[^>]*\ssrc="/);
   assert.match(html, /<figcaption>Ilustración editorial · Carlos Casares al atardecer\.<\/figcaption>/);
 });
 
@@ -35,6 +36,20 @@ test("search ignores accents and composes with source and category filters", () 
   assert.equal(matches.length, 1);
   assert.match(matches[0].title, /fútbol local/);
   assert.equal(filterArticles(edition.articles, sources, { ...filters, category: "Salud" }).length, 0);
+});
+
+test("section filter options contain the same articles that each section can display", () => {
+  const city = sectionArticles(edition.articles, "ciudad");
+  assert.ok(city.some(article => article.category === "Educación"));
+  assert.ok(city.every(article => !["Cultura", "Deportes"].includes(article.category)));
+  for (const section of ["ciudad", "cultura", "deportes"]) {
+    const articles = sectionArticles(edition.articles, section);
+    assert.ok(articles.length > 0);
+    assert.deepEqual(filterArticles(edition.articles, sources, { ...defaults, section }), articles);
+    for (const category of new Set(articles.map(article => article.category))) {
+      assert.ok(filterArticles(edition.articles, sources, { ...defaults, section, category }).length > 0);
+    }
+  }
 });
 
 test("pagination adds unique rows until all matches are displayed", () => {
