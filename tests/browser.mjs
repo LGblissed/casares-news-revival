@@ -861,10 +861,10 @@ async function verifyBrowser() {
   await period.selectOption("upcoming");
   assert.equal(await desktop.locator("#agenda").isVisible(), true);
   await primary.getByRole("link", { name: "Servicios", exact: true }).click();
-  assert.equal(await desktop.locator("#servicios").getByRole("link", { name: "Farmacias de turno", exact: true }).getAttribute("href"),
-    "https://casares.gob.ar/farmacias-de-turno/");
-  assert.equal(await desktop.locator("#servicios").getByRole("link", { name: "Alertas y advertencias", exact: true }).getAttribute("href"),
-    "https://ws2.smn.gob.ar/advertencias");
+  assert.equal(await desktop.locator("#servicios").getByRole("link", { name: "Consultar farmacias de turno", exact: true }).getAttribute("href"),
+    "https://colfarma.org.ar/contacto-filiales/#:~:text=CARLOS%20CASARES");
+  assert.equal(await desktop.locator("#servicios").getByRole("link", { name: "Alertas en la app oficial del SMN", exact: true }).getAttribute("href"),
+    "https://www.argentina.gob.ar/noticias/el-smn-presenta-su-aplicacion-para-telefonos-moviles");
   assert.equal(await desktop.locator("footer p").first().textContent(),
     "Creado por Andrés Milla y Lautaro Grondona.");
   assert.deepEqual(await desktop.locator(".credit a").evaluateAll(links => links.map(link => link.href)),
