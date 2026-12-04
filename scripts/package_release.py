@@ -43,19 +43,20 @@ def main():
         shutil.copyfile(origin, target)
     shutil.copyfile(ROOT / "LICENSE", public / "LICENSE")
 
-    launch_files = ["Abrir Casares News.cmd", "launch.py", "START_HERE.md"]
     project_files = [".gitignore", "LICENSE", "README.md", "edition.py", "package.json",
-                     "SECURITY.md", "CONTRIBUTING.md", "CHANGELOG.md", "SOURCE-REGISTRY.md",
-                     "FINAL-RELEASE-REPORT.md", "LINKEDIN.md"]
-    files = [ROOT / name for name in [*project_files, *launch_files]]
-    lockfile = ROOT / "package-lock.json"
-    if lockfile.is_file():
-        files.append(lockfile)
+                     "SECURITY.md", "CHANGELOG.md"]
+    demo_launch_files = {
+        "scripts/Abrir Casares News.cmd": "Abrir Casares News.cmd",
+        "scripts/launch.py": "scripts/launch.py",
+        "docs/START_HERE.md": "START_HERE.md",
+    }
+    files = [ROOT / name for name in project_files]
     for directory in (".github", "data", "docs", "scripts", "site", "tests"):
         files.extend(
             item for item in (ROOT / directory).rglob("*")
             if item.is_file() and "__pycache__" not in item.parts
             and not item.name.startswith((".env", ".npmrc"))
+            and not item.name.casefold().startswith("linkedin")
             and item.suffix not in {".pem", ".key", ".pyc", ".zip"}
         )
     source = args.out / "Casares-News-Final-Source.zip"
@@ -68,8 +69,8 @@ def main():
     with ZipFile(demo, "w", ZIP_DEFLATED, compresslevel=9) as archive:
         for item in sorted(public_files):
             archive.write(item, item.relative_to(public).as_posix())
-        for name in launch_files:
-            archive.write(ROOT / name, name)
+        for source_path, archive_path in demo_launch_files.items():
+            archive.write(ROOT / source_path, archive_path)
     with ZipFile(demo) as archive:
         if archive.testzip() is not None:
             raise ValueError("Demo archive failed its integrity check")

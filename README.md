@@ -10,10 +10,10 @@ Andrés Milla created the original project around 2021, bringing local headlines
 
 ## Run locally
 
-Use Python 3.12 or newer. The collector and reader need no packages from pip or npm. On Windows extract the demo and double-click **Abrir Casares News.cmd**. For Spanish instructions and deployment, see [START_HERE.md](START_HERE.md).
+Use Python 3.12 or newer. The collector and reader need no packages from pip or npm. On Windows extract the demo and double-click **Abrir Casares News.cmd**. From a source checkout, the shortcut is in `scripts/`. See the [Spanish quick start](docs/START_HERE.md).
 
 ```sh
-python launch.py
+python scripts/launch.py
 ```
 
 The launcher prints the local URL, opens the browser and serves the edition until you press Ctrl+C. The preview includes 17 attributed publication links and four dated activities. The page labels the dated edition as a fallback. In a second terminal, run the following command to probe the candidate live sources.
@@ -31,7 +31,7 @@ Keep the local server running while refreshing. The reader checks for a new edit
 3. The collector atomically writes a public `news.json`. The browser loads this snapshot from the same origin and filters locally. Article publication dates and event start/end dates remain distinct. Date-only inputs retain day precision. Dates with offsets are normalized to UTC and displayed in Buenos Aires time. Services link to official pages for current conditions.
 4. The export panel turns the current filter results into the same RDF graph in JSON-LD, RDF/XML, Turtle, N-Triples, and Notation3. Article nodes carry the headline, date, original URL and publisher. Casares News index records link each article to its stable identifier, category and metadata source.
 
-Python handles HTTP, XML, dates, concurrency, and filesystem operations through its standard library. HTML, CSS, and browser JavaScript handle presentation and filtering. A bounded snapshot removes the need for an application server, database hosting, and per-reader API or RDF queries. The runtime has zero third-party packages or external fonts. See the [verification report](docs/REVIVAL-REPORT.md) for the trade-offs, source review, and measurements.
+Python handles HTTP, XML, dates, concurrency, and filesystem operations through its standard library. HTML, CSS, and browser JavaScript handle presentation and filtering. A bounded snapshot removes the need for an application server, database hosting, and per-reader API or RDF queries. The runtime has zero third-party packages or external fonts. See the [release report](docs/FINAL-RELEASE-REPORT.md) for measurements and the original comparison.
 
 ## Verify
 
@@ -41,7 +41,7 @@ On Windows, open PowerShell in this directory and run the readiness checks with 
 python scripts/readiness.py
 ```
 
-Read `.preview/readiness/<run>/report.json` for each gate's outcome and execution status. The command exercises real publisher endpoints when connected, installs verification tools, runs Chromium checks, audits test dependencies and packages the fallback demo. The [readiness guide](docs/PRODUCT-READINESS.md) describes the evidence and manual review.
+Read `.preview/readiness/<run>/report.json` for each gate's outcome and execution status. The command exercises real publisher endpoints when connected, installs verification tools, runs Chromium checks, audits test dependencies and packages the fallback demo. Use `--offline` to omit network checks, `--skip-install` to use installed dependencies, or `--browser-channel chrome` or `msedge` to use an installed browser. Open the browser captures and check the keyboard and screen reader paths when reviewing visual changes.
 
 ```sh
 python -m unittest discover -s tests -v
@@ -70,7 +70,7 @@ On Linux CI, install Chromium with `--with-deps`. The browser suite serves the s
 
 The browser suite captures the desktop front page, light and dark mobile layouts, and the 2021 loading state reconstructed from the original frontend. The 2021 fixture preserves the historical layout and colors and uses a fallback font when Tangerine is unavailable. CI uploads images, accessibility findings and lab measurements as `browser-evidence`.
 
-The Windows environment used for preparation denied Chromium startup. The screenshot files and browser assertions still require a successful CI or local browser run. The [historical fixture](tests/fixtures/historical.html) can be opened independently.
+The [historical fixture](tests/fixtures/historical.html) also opens independently. See the [Actions results](https://github.com/LGblissed/casares-news-revival/actions) for screenshots and browser assertions.
 
 ## Deploy
 
@@ -85,14 +85,16 @@ For GitHub Pages on an authorized repository:
 
 Refresh jobs run serially. Deployment jobs use the dedicated Pages environment and its scoped permissions. No secrets are needed. For a different host, run `python edition.py refresh` under an equivalent scheduler and publish a successful build. [GitHub Pages workflow documentation](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
 
+To resume the existing preview release, use `scripts/Continue-Preview.ps1` from the source checkout in PowerShell. It verifies the target branch and history, then publishes the correction and repository reorganization as separate commits, runs CI, and deploys and verifies the demo before finalizing the prerelease. [Contributing](docs/CONTRIBUTING.md)
+
 ## Source policy and known limits
 
-- Publisher pages and publication dates underpin the fallback. Technical acquisition and reuse statuses are documented per source and kept separate from linked content. The preview has no verified active automated publisher. [Source registry](SOURCE-REGISTRY.md)
-- The site displays link metadata and does not republish bodies, publisher images, video, or advertising. Public feed access and robots directives govern technical availability. Headline reuse remains subject to each publisher's terms. See the [source review](docs/REVIVAL-REPORT.md).
+- Publisher pages and publication dates underpin the fallback. Technical acquisition and reuse statuses are documented per source and kept separate from linked content. The preview has no verified active automated publisher. [Source registry](docs/SOURCE-REGISTRY.md)
+- The site displays link metadata and does not republish bodies, publisher images, video, or advertising. Public feed access and robots directives govern technical availability. Headline reuse remains subject to each publisher's terms.
 - Stable identity is scoped to a normalized publication URL. If a publisher changes a permalink, the new URL may appear as a separate item. Parallel coverage at different outlets remains available as separate publications.
 - Push subscriptions, Telegram, the old API routes, and historical article IDs are outside the revival runtime. The original code contains those contracts and stays available upstream. RDF file exports remain available under **Datos**.
 - Live publisher ingestion awaits technical verification and reuse clearance. The deployment and candidate checks are tracked in [GitHub Actions](https://github.com/LGblissed/casares-news-revival/actions).
 
 ## License and attribution
 
-The revival code carries the [GNU GPL version 2](LICENSE), matching the license in Andrés's UI archive. The favicon and reconstructed historical CSS come from the original frontend. Publisher headlines and linked reporting remain attributed to the publishers and outside the software license. The cover is the same generated rural illustration selected in the Theme Lab. [Illustration provenance](docs/REVIVAL-REPORT.md#cover-illustration) · [Final release report](FINAL-RELEASE-REPORT.md)
+The revival code carries the [GNU GPL version 2](LICENSE), matching the license in Andrés's UI archive. The favicon and reconstructed historical CSS come from the original frontend. Publisher headlines and linked reporting remain attributed to the publishers and outside the software license. The cover is the generated rural illustration selected in the Theme Lab. [Final release report and illustration provenance](docs/FINAL-RELEASE-REPORT.md)

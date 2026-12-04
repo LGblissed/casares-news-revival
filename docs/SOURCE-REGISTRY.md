@@ -47,4 +47,4 @@ Review date **2026-12-03**. `ACTIVE` requires a successful end-to-end acquisitio
 
 The demo uses attributed, dated links and checked event facts. It excludes copied article bodies, publisher images, original user posts and live service claims. Public deployment activation records the source’s permission or relevant terms alongside the checked endpoint. A robots directive informs access, while reuse requires its own basis. Using a public link does not establish a right to republish.
 
-Six candidate automated endpoints were configured for probes. No publisher was marked `ACTIVE` in this run. The proxy blocked direct publisher HTTP before downloading the feeds or event listing. The structured event adapter passed controlled tests, while compatible live markup at SICC remains unverified.
+Six candidate endpoints are configured for technical probes. The [GitHub Actions CHECK](https://github.com/LGblissed/casares-news-revival/actions/runs/47255923426) passed. Review the job log for individual source results. The preview has zero `ACTIVE` sources. Each source requires recorded reuse evidence before activation.

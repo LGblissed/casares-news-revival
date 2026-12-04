@@ -8,8 +8,8 @@
 | IMPLEMENTED | Scheduled Python collection with HTTP validators, source-level cadence and backoff, atomic snapshots, conditional deployment, health notices and preservation of the last valid edition. Article identity uses canonical URLs. Agenda event dates, publication dates and service links have separate meanings. |
 | TESTED | 12 Python and 8 Node tests cover strict calendar dates, repeated canonical URLs, location filtering, malformed source content, paging, event changes and cancellation, and RDF output structure. The controlled HTTP test exercised initial ingest, 304, simultaneous loss and recovery across four cycles. A separate cadence test confirms retry backoff and recovery. |
 | TESTED | The fallback contains 17 dated links and four dated activities. The organizer or reporting source accompanies each record. The Theme Lab and shipped JPEG have the same SHA-256, `44d8f6cb8a35a542558df053b2a4e9c59dd986b6007bcee0d621d151ffe9e83a`. |
-| PENDING | Live acquisition and source reuse clearance. Desktop and mobile Chromium, visual captures, axe and browser metrics. Independent RDFLib verification. The sandbox blocks publisher and package endpoints and denied the isolated Chrome process startup. These checks are provided through the Windows runner and CI. |
-| DEPLOYED | Local HTTP verification only. The original repositories, deployment and history remain in place. Public launch requires an authorized repo and verified sources. |
+| TESTED | The first GitHub Actions CHECK passed. The first CI run reached Chromium and failed on a locator shared by two category controls. The corrected suite targets each filter explicitly. Follow the current CI status and browser evidence in [GitHub Actions](https://github.com/LGblissed/casares-news-revival/actions). |
+| PENDING | Source-by-source reuse clearance and live publishing. The preview serves a dated demonstration edition. |
 
 Recorded source metrics cover logical requests, body bytes, elapsed acquisition time, failures, latest publication and last success. Controlled sample reads used two logical requests per source. For one source, the initial response returned 786 body bytes and the following 304 cycle returned 28 bytes from the robots file and zero bytes from the feed. This sample measures the local fixture path. Production discovery latency and browser performance are pending.
 
@@ -19,4 +19,10 @@ The selected deployment is GitHub Pages with a GitHub Actions cron at minutes 17
 
 WebSub needs a verified feed hub and an HTTPS callback. The candidate feeds have no verified hub here, so this preview uses bounded polling and validators. The nominal discovery window is the configured interval plus provider scheduling delay and publisher feed delay. [WebSub](https://www.w3.org/TR/websub/)
 
-[Open, verify and deploy](START_HERE.md) · [Source registry](SOURCE-REGISTRY.md) · [Professional materials](LINKEDIN.md)
+## Historical contract and attribution
+
+Andrés Milla's original React frontend requested paged RDF from a Django API on Heroku. The revival preserves the five export formats. In the current graph the article links to its publishing organization through `schema:publisher`. The historical mapping used `schema:creator` for that relationship. Publication dates retain day or timestamp precision. A separate record uses `schema:mainEntity` for the article and `prov:wasDerivedFrom` for the metadata source. The legacy API, Web Push subscriptions and Telegram reporting remain available in the original code. [Original frontend](https://github.com/Pastorsin/casares-news) · [Original backend](https://github.com/Pastorsin/casares-news-api)
+
+The cover is a generated ImageGen illustration of an imagined rural railway station, distributed as a 1000 × 563 JPEG. The favicon and historical reconstruction draw from the original GPLv2 frontend. Verification dependencies are distributed separately under their own licenses. [Cover image](../site/assets/pampa.jpg) · [Playwright license](https://github.com/microsoft/playwright/blob/main/LICENSE) · [axe-core license](https://github.com/dequelabs/axe-core/blob/develop/LICENSE) · [RDFLib license](https://github.com/RDFLib/rdflib/blob/7.6.0/LICENSE)
+
+[Quick start](START_HERE.md) · [Source registry](SOURCE-REGISTRY.md)

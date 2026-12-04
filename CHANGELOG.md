@@ -6,7 +6,7 @@
 - Added a date-aware cultural and community agenda, institutional notices, and links for citizen services.
 - Strengthened canonical identity, date checks and source failure isolation. Added per-source cadence, backoff and workflow health summaries.
 - Kept five RDF formats and explicit metadata provenance. Added portable Windows startup.
-- Prepared the preview release. Connected publisher acquisition, Chromium screenshots and deployment are pending.
+- Scoped the Chromium selectors for the news filters, agenda and downloads. Organized project documentation and kept the Windows shortcut at the root of the portable demo.
 
 ## 2021 archive
 
