@@ -1,5 +1,11 @@
 # Changelog
 
+## Autonomous production
+
+- Separated verified code deployments, periodic collection and publication of changed editions. Replaced the temporary cache with a durable state branch and transition-based alerts.
+- Added a shared five-day weather forecast and official SMN links. Moved operational details to GitHub Actions and retained source links and editorial warnings.
+- Kept the browser and semantic checks while using the Chrome already installed on the pinned Ubuntu image.
+
 ## 0.9.0-preview.1 · 2026-12-03
 
 - Applied the chosen Pure / Minimal visual direction, six-section navigation and final authorship.

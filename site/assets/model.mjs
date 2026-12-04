@@ -60,12 +60,14 @@ export function verifyEdition(data) {
   for (const source of data.sources) {
     link(source.url);
     if (typeof source.id !== "string" || typeof source.name !== "string" || sources.has(source.id) ||
-        !["ok", "unchanged", "seed", "unavailable", "invalid", "blocked"].includes(source.status) ||
-        (source.lastSuccess !== null && !Number.isFinite(publicationTime(source.lastSuccess)))) {
+        (source.status !== undefined && !["ok", "unchanged", "seed", "unavailable", "invalid", "blocked"].includes(source.status)) ||
+        (source.lastSuccess != null && !Number.isFinite(publicationTime(source.lastSuccess)))) {
       throw new TypeError("Invalid source");
     }
     sources.set(source.id, source);
   }
+  if (data.deployment !== undefined && (typeof data.deployment?.hasLive !== "boolean" ||
+      !Number.isFinite(publicationTime(data.deployment.publishedAt)))) throw new TypeError("Invalid publication");
   const ids = new Set();
   const urls = new Set();
   for (const item of data.articles) {

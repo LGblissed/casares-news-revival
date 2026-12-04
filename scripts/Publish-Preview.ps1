@@ -124,8 +124,8 @@ function New-PreviewPackage([string]$sourceRoot) {
     $files = Test-ReleaseArchive $sourceZip
     $fallback = Read-JsonFile (Join-Path $dist 'news.json')
     if ($fallback.version -ne 1 -or $fallback.lastAttempt -or !$fallback.articles -or
-        @($fallback.sources | Where-Object { $_.acceptance -eq 'ACTIVE' -or $_.status -ne 'seed' }).Count -gt 0) {
-        throw 'This release requires a dated fallback without active automated publishers.'
+        @($fallback.sources | Where-Object { $_.status -ne 'seed' }).Count -gt 0) {
+        throw 'This release requires a dated fallback without acquired publisher entries.'
     }
     $result.sourceAudit = 'passed'
     return @{ files = $files; fallback = $fallback; sourceZip = $sourceZip; demoZip = $demoZip; path = $package }

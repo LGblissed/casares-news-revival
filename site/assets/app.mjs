@@ -1,5 +1,6 @@
 import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, verifyEdition } from "./model.mjs";
 import { formats, serialize } from "./semantic.mjs";
+import { startWeather } from "./weather.mjs";
 
 const byId = id => document.getElementById(id);
 const elements = Object.fromEntries([
@@ -12,14 +13,12 @@ const elements = Object.fromEntries([
 const zone = "America/Argentina/Buenos_Aires";
 const shortDate = new Intl.DateTimeFormat("es-AR", { dateStyle: "medium", timeZone: zone });
 const fullDate = new Intl.DateTimeFormat("es-AR", { dateStyle: "full", timeZone: zone });
-const dateAndTime = new Intl.DateTimeFormat("es-AR", { dateStyle: "short", timeStyle: "short", timeZone: zone });
 const day = 24 * 60 * 60 * 1000;
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: zone, dateStyle: "short" });
 const timeFormat = new Intl.DateTimeFormat("es-AR", { timeStyle: "short", timeZone: zone });
 const labels = { noticias: "Últimas noticias", ciudad: "Ciudad", cultura: "Cultura", deportes: "Deportes" };
 const navigation = [...document.querySelectorAll("[data-section]")];
-const healthy = ["ok", "unchanged"];
 let edition;
 let sources = new Map();
 let visibleCount = PAGE_SIZE;
@@ -61,18 +60,18 @@ elements.theme.addEventListener("click", () => {
 });
 systemTheme.addEventListener("change", renderTheme);
 renderTheme();
+startWeather();
 
 function story(article, featured = false) {
-  const section = node("p", article.kind === "notice" ? "Comunicado oficial · " + article.category : article.category, "label");
+  const section = node("p", article.kind === "notice" ? "Comunicado oficial" : article.category, "label");
   const heading = node(featured ? "h2" : "h3");
   heading.append(anchor(article.title, article.url));
-  const meta = node("p", null, "byline");
+  const publisher = sources.get(article.source);
+  const meta = node("p", null, "byline story-meta");
   const date = node("time", shortDate.format(timestamp(article.published)));
   date.dateTime = article.published;
-  meta.append(sources.get(article.source).name, " · ", date);
-  if (!featured) return [section, heading, meta];
-  const read = anchor("Leer en " + sources.get(article.source).name + " ↗", article.url, "read-link");
-  return [section, heading, meta, read];
+  meta.append(anchor(publisher.name, publisher.url, "source-tag"), date);
+  return [section, heading, meta];
 }
 
 function storyCard(article) {
@@ -96,7 +95,8 @@ function renderArticles() {
     order: elements.sort.value,
     section: currentSection,
   };
-  const filtered = !!(filters.query.trim() || filters.category || filters.source || filters.order === "oldest");
+  const searching = !!(filters.query.trim() || filters.category || filters.source);
+  const filtered = searching || filters.order === "oldest";
   exportArticles = filterArticles(edition.articles, sources, filters);
   const [featured] = exportArticles;
   const showCover = !!featured && !filtered && currentSection === "noticias";
@@ -109,7 +109,7 @@ function renderArticles() {
   elements.download.disabled = !exportArticles.length;
   elements["export-status"].textContent = "";
   const count = exportArticles.length;
-  elements["result-count"].textContent = count === 1 ? "1 noticia" : `${count} noticias`;
+  elements["result-count"].textContent = searching ? (count === 1 ? "1 noticia" : `${count} noticias`) : "";
   elements.empty.hidden = !!count;
   if (!count) {
     if (filtered) showEmpty("No hay noticias que coincidan con estos filtros.", "Limpiar filtros");
@@ -123,7 +123,8 @@ function renderAgenda() {
     past: elements["agenda-period"].value === "past", changes: elements["agenda-period"].value === "changes",
     now: Date.now() };
   const events = agendaEvents(edition?.events ?? [], dayFormat.format(new Date()), filters);
-  elements["agenda-count"].textContent = `${events.length} ${events.length === 1 ? "actividad" : "actividades"}`;
+  const filtered = filters.date || filters.category || filters.changes || filters.past;
+  elements["agenda-count"].textContent = filtered ? `${events.length} ${events.length === 1 ? "actividad" : "actividades"}` : "";
   elements["agenda-empty"].hidden = !!events.length;
   elements["agenda-empty"].textContent = edition
     ? "No hay actividades verificadas para esta selección." : "Todavía no se pudo cargar la agenda.";
@@ -145,9 +146,11 @@ function renderAgenda() {
     }
     if (event.start.length === 10) when.append(" · Horario sin confirmar");
     card.append(node("p", statuses[event.status] ? `${event.category} · ${statuses[event.status]}` : event.category, "label"),
-      heading, when, node("p", event.place || "Lugar sin confirmar", "byline"),
-      node("p", [event.organizer || "Organizador sin confirmar", event.price || "Precio sin confirmar", event.access].filter(Boolean).join(" · "), "byline"),
-      node("p", `${event.source} · Verificado el ${shortDate.format(timestamp(event.verified))}`, "byline"));
+      heading, when, node("p", event.place || "Lugar sin confirmar", "byline"));
+    const access = [event.price, event.access].filter(Boolean).join(" · ");
+    if (access) card.append(node("p", access, "byline"));
+    const credits = [...new Set([event.organizer, event.source].filter(Boolean))];
+    card.append(node("p", credits.join(" · "), "byline"));
     if (event.officialUrl && event.officialUrl !== event.url) card.append(anchor("Sitio de la actividad", event.officialUrl, "read-link"));
     return card;
   }));
@@ -175,6 +178,8 @@ function useHash() {
   else if (section === "avanzado") {
     if (!Object.hasOwn(labels, currentSection)) selectSection("noticias");
     elements.avanzado.open = true;
+  } else if (section === "fuentes") {
+    byId("fuentes").open = true;
   }
 }
 
@@ -200,32 +205,22 @@ function setOptions(select, options) {
 }
 
 function updateMetadata() {
-  const successes = edition.sources.map(source => source.lastSuccess).filter(Boolean);
-  const last = successes.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
-  const date = last || edition.seedDate;
-  elements["edition-date"].textContent = fullDate.format(timestamp(date));
+  const acquired = edition.deployment?.hasLive ?? edition.sources.some(source => source.lastSuccess);
+  const date = acquired ? edition.deployment?.publishedAt || edition.lastAttempt || edition.seedDate : edition.seedDate;
+  elements["edition-date"].textContent = `Edición del ${fullDate.format(timestamp(date))}`;
   elements["edition-date"].dateTime = date;
-  const partial = edition.sources.some(source => !healthy.includes(source.status));
-  if (!last) {
+  elements["edition-date"].hidden = false;
+  if (!acquired) {
     elements["edition-status"].textContent = edition.lastAttempt
       ? "Edición de respaldo · Fuentes sin conexión" : "Edición de respaldo";
   } else {
-    const stale = Date.now() - Date.parse(last) > day;
-    const label = stale ? "Última edición disponible" : partial ? "Actualización parcial" : "Actualización";
-    elements["edition-status"].textContent = `${label} · ${dateAndTime.format(new Date(last))}`;
+    const newest = edition.articles[0]?.published || date;
+    elements["edition-status"].textContent = Date.now() - timestamp(newest) > 7 * day
+      ? "Las últimas noticias de esta edición pueden estar desactualizadas." : "";
   }
   elements["source-list"].replaceChildren(...edition.sources.map(source => {
     const row = node("li");
-    const states = { seed: "Edición de respaldo", unavailable: "Sin conexión", invalid: "Formato sin validar",
-      blocked: "Canal bloqueado o retirado", unchanged: "Sin novedades", ok: "Consulta exitosa" };
-    let label = states[source.status];
-    if (source.acceptance === "PENDING") label += " · Canal automático pendiente";
-    if (source.acceptance === "LINK_ONLY") label = "Enlace informativo";
-    if (source.lastSuccess) {
-      const when = dateAndTime.format(new Date(source.lastSuccess));
-      label += ` · Última consulta válida: ${when}`;
-    }
-    row.append(anchor(source.name, source.url), node("span", label));
+    row.append(anchor(source.name, source.url));
     return row;
   }));
   const report = byId("report-link");

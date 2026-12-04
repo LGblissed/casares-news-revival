@@ -1,12 +1,17 @@
 name: Refresh Casares News
-run-name: Casares News (${{ inputs.mode || 'live' }})
+run-name: Casares News (${{ inputs.mode || github.event_name }})
+
 on:
   schedule:
     - cron: '17,47 * * * *'
+  workflow_run:
+    workflows: [Verify Casares News]
+    branches: [main]
+    types: [completed]
   workflow_dispatch:
     inputs:
       mode:
-        description: Run a publisher check, publish the fallback edition, or refresh and publish
+        description: Check candidate feeds or publish from verified main
         type: choice
         options: [check, demo, live]
         default: check
@@ -15,63 +20,78 @@ permissions:
   contents: read
 
 concurrency:
-  group: casares-pages
+  group: casares-pages-${{ inputs.mode == 'check' && 'check' || 'production' }}
   cancel-in-progress: false
 
 jobs:
-  build:
-    if: (github.event_name == 'workflow_dispatch' && inputs.mode != 'live') || vars.CASARES_LIVE == 'true'
-    runs-on: ubuntu-latest
+  check:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'check'
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
-    outputs:
-      source_alert: ${{ steps.health.outputs.alert }}
-    env:
-      EDITION_MODE: ${{ inputs.mode || 'live' }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.14'
-      - uses: actions/cache/restore@v5
-        if: env.EDITION_MODE == 'live'
-        with:
-          path: .cache/edition.json
-          key: casares-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: casares-v1-
-      - name: Build or refresh the edition
-        id: collect
-        run: |
-          if [ "$EDITION_MODE" = demo ]; then
-            python edition.py build --state .cache/demo-only.json
-          elif [ "$EDITION_MODE" = check ]; then
-            python edition.py refresh
-          else
-            python edition.py refresh --authorized
-          fi
-      - uses: actions/cache/save@v5
-        if: always() && env.EDITION_MODE == 'live' && hashFiles('.cache/edition.json') != ''
-        with:
-          path: .cache/edition.json
-          key: casares-v1-${{ github.run_id }}-${{ github.run_attempt }}
-      - run: python scripts/package_release.py --out .preview/deploy
-        if: env.EDITION_MODE != 'check'
-      - uses: actions/upload-pages-artifact@v4
-        if: env.EDITION_MODE != 'check'
-        with:
-          path: .preview/deploy/public/
-      - name: Summarize source health
-        id: health
-        if: always() && env.EDITION_MODE == 'live' && hashFiles('.cache/edition.json') != ''
-        run: python scripts/source_health.py
+      - run: python edition.py refresh --state .cache/check.json
 
-  deploy:
-    if: github.event_name == 'schedule' || inputs.mode != 'check'
-    needs: build
-    runs-on: ubuntu-latest
+  prepare:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'schedule' && vars.CASARES_LIVE == 'true') ||
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.mode == 'demo' || (inputs.mode == 'live' && vars.CASARES_LIVE == 'true')))
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
+      actions: read
+      contents: write
+    outputs:
+      commit: ${{ steps.revision.outputs.commit }}
+      publish: ${{ steps.edition.outputs.publish }}
+      digest: ${{ steps.edition.outputs.digest }}
+      alert: ${{ steps.edition.outputs.alert }}
+    steps:
+      - name: Resolve the latest successful main-branch CI commit
+        id: revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')
+          test -z "$sha" || [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        if: steps.revision.outputs.commit != ''
+        with:
+          ref: ${{ steps.revision.outputs.commit }}
+      - name: Collect, persist and compare public editions
+        if: steps.revision.outputs.commit != ''
+        id: edition
+        env:
+          VERIFIED_COMMIT: ${{ steps.revision.outputs.commit }}
+          MODE: ${{ (inputs.mode == 'live' || github.event_name == 'schedule') && 'live' || 'code' }}
+        run: |
+          if [[ ! -f scripts/production.py ]]; then
+            echo "Waiting for the first successful CI of the production collector." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python scripts/production.py "$MODE" --commit "$VERIFIED_COMMIT"
+      - run: python scripts/package_release.py --out .preview/deploy
+        if: steps.edition.outputs.publish == 'true'
+      - uses: actions/upload-pages-artifact@v4
+        if: steps.edition.outputs.publish == 'true'
+        with:
+          path: .preview/deploy/public/
+
+  deploy:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -80,13 +100,22 @@ jobs:
     steps:
       - uses: actions/deploy-pages@v4
         id: deployment
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - name: Verify public page and edition
+        env:
+          VERIFIED_COMMIT: ${{ needs.prepare.outputs.commit }}
+          PUBLIC_DIGEST: ${{ needs.prepare.outputs.digest }}
+        run: python scripts/production.py verify --commit "$VERIFIED_COMMIT" --digest "$PUBLIC_DIGEST"
 
-  source-alert:
-    needs: build
-    if: always() && needs.build.outputs.source_alert == 'true'
-    runs-on: ubuntu-latest
+  attention:
+    needs: prepare
+    if: always() && needs.prepare.outputs.alert == 'true'
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - run: |
-          echo "::error::Persistent publisher failure or stale data. Review the source health summary."
+          echo "::error::New persistent incident. Review the workflow summary."
           exit 1

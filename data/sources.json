@@ -7,6 +7,7 @@
     "trailingSlash": true,
     "acceptance": "PENDING",
     "minutes": 30,
+    "robotsMinutes": 360,
     "localKeywords": ["Carlos Casares", "Casares", "casarense", "casarenses", "Moctezuma", "Cadret", "Hortensia", "Ordoqui", "Bellocq", "Colonia Mauricio", "Santo Tomás"]
   },
   {
@@ -17,6 +18,7 @@
     "trailingSlash": true,
     "acceptance": "PENDING",
     "minutes": 30,
+    "robotsMinutes": 360,
     "localKeywords": ["Carlos Casares", "Casares", "casarense", "casarenses", "Moctezuma", "Cadret", "Hortensia", "Ordoqui", "Bellocq", "Colonia Mauricio", "Santo Tomás"]
   },
   {
@@ -26,7 +28,8 @@
     "feed": "https://casaresmultimedios.com/category/locales/feed/",
     "trailingSlash": true,
     "acceptance": "PENDING",
-    "minutes": 60
+    "minutes": 120,
+    "robotsMinutes": 360
   },
   {
     "id": "portal-el-toro",
@@ -35,7 +38,8 @@
     "feed": "https://portaleltoro.com/feed/",
     "trailingSlash": true,
     "acceptance": "PENDING",
-    "minutes": 30,
+    "minutes": 60,
+    "robotsMinutes": 360,
     "localKeywords": ["Carlos Casares", "Casares", "casarense", "casarenses", "Moctezuma", "Cadret", "Hortensia", "Ordoqui", "Bellocq", "Colonia Mauricio", "Santo Tomás"]
   },
   {
@@ -45,19 +49,23 @@
     "feed": "https://casares.gob.ar/category/noticias/feed/",
     "kind": "notice",
     "trailingSlash": true,
-    "acceptance": "PENDING",
-    "minutes": 720
+    "acceptance": "ACTIVE",
+    "reuseMode": "municipal-index",
+    "reuseEvidence": "https://www.argentina.gob.ar/normativa/nacional/ley-11723-42755/actualizacion",
+    "minutes": 720,
+    "robotsMinutes": 360
   },
   {
     "id": "sociedad-israelita",
     "name": "Sociedad Israelita de Carlos Casares",
     "url": "https://si-cc.org/",
-    "feed": "https://si-cc.org/actividades/",
-    "format": "events-html",
+    "feed": "https://si-cc.org/",
+    "format": "sicc-cards",
     "category": "Cultura",
     "trailingSlash": true,
     "acceptance": "PENDING",
-    "minutes": 720
+    "minutes": 720,
+    "robotsMinutes": 360
   },
   {
     "id": "ruta5",

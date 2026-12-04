@@ -3,10 +3,25 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, publicationTime, readingKey, verifyEdition } from "../site/assets/model.mjs";
 import { formats, serialize } from "../site/assets/semantic.mjs";
+import { classifyWeather, condition } from "../site/assets/weather.mjs";
 
 const edition = JSON.parse(readFileSync(new URL("../dist/news.json", import.meta.url), "utf8"));
 const sources = verifyEdition(edition);
 const defaults = { query: "", category: "", source: "", order: "newest" };
+
+test("weather distinguishes day, night, stale conditions and invalid data", () => {
+  const observedAt = "2026-12-04T15:00:00Z";
+  const now = Date.parse(observedAt);
+  const weather = { version: 1, observedAt, current: { code: 0, isDay: false, temperature: 19 },
+    days: [4, 5, 6, 7, 8].map(day => ({ date: `2026-12-0${day}`, code: 0,
+      min: 14, max: 24, rain: 0, wind: 23, gusts: 38, uv: 6 })) };
+  assert.notEqual(condition(0, true)[0], condition(0, false)[0]);
+  assert.equal(classifyWeather(weather, now), "fresh");
+  assert.equal(classifyWeather(weather, now + 2 * 3600_000), "stale");
+  assert.equal(classifyWeather(weather, now + 13 * 3600_000), "unavailable");
+  assert.equal(classifyWeather({ ...weather, days: [] }, now), "unavailable");
+  assert.equal(classifyWeather(undefined, now), "unavailable");
+});
 
 test("the edition has unique, traceable records in publication order", () => {
   assert.ok(sources.size >= 3);

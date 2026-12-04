@@ -63,9 +63,10 @@ ISO_TIME = re.compile(
 class SourceError(Exception):
     """A source response cannot safely update the edition."""
 
-    def __init__(self, message, status="unavailable"):
+    def __init__(self, message, status="unavailable", retry_after=None):
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after
 
 
 def read_json(path):
@@ -195,6 +196,7 @@ def parse_feed(body, source, now):
     else:
         raise SourceError("expected an RSS or Atom feed", "invalid")
     articles = []
+    valid_entries = 0
     geography = source.get("localKeywords")
     for entry in entries[:250]:
         if root.tag == "rss":
@@ -209,19 +211,27 @@ def parse_feed(body, source, now):
                          if node.get("rel", "alternate") == "alternate"), None)
             published = entry.findtext(ATOM + "published")
             tags = [tag.get("term") for tag in entry.findall(ATOM + "category")]
+        try:
+            if not (title and link and published):
+                continue
+            item = article(source, title, link, published, tags, source["feed"])
+            if sort_time(item["published"]) > now + timedelta(days=1):
+                continue
+        except (TypeError, ValueError, OverflowError):
+            continue
+        valid_entries += 1
         if geography:
-            content = fold_text(" ".join([title or "", *filter(None, tags)]))
+            content = fold_text(" ".join([title, *filter(None, tags)]))
             if not any(re.search(r"(?<!\w)" + re.escape(fold_text(term)) + r"(?!\w)", content) for term in geography):
                 continue
-        try:
-            item = article(source, title, link, published, tags, source["feed"])
-            if sort_time(item["published"]) <= now + timedelta(days=1):
-                articles.append(item)
-        except (ValueError, OverflowError):
-            continue
-    if not articles:
-        if not geography or not entries:
-            raise SourceError("feed contains no usable articles", "invalid")
+        if source.get("reuseMode") == "municipal-index":
+            headline = fold_text(title)
+            item["title"] = ("Registro de oposición municipal" if "registro de oposicion" in headline
+                             else "Licitación municipal" if "licitacion" in headline
+                             else "Comunicado municipal")
+        articles.append(item)
+    if not valid_entries:
+        raise SourceError("feed contains no usable articles", "invalid")
     return articles
 
 
@@ -270,19 +280,30 @@ class EventMarkup(HTMLParser):
         super().__init__()
         self.scripts = []
         self.current = None
+        self.cards = []
+        self.card = None
 
     def handle_starttag(self, tag, attrs):
-        if tag == "script" and dict(attrs).get("type") == "application/ld+json":
+        attributes = dict(attrs)
+        if tag == "script" and attributes.get("type") == "application/ld+json":
             self.current = []
+        if tag == "a" and (href := attributes.get("href")):
+            if re.fullmatch(r"(?:https://si-cc\.org)?/actividad/\d+/?", href):
+                self.card = (href, [])
 
     def handle_data(self, data):
         if self.current is not None:
             self.current.append(data)
+        if self.card is not None:
+            self.card[1].append(data)
 
     def handle_endtag(self, tag):
         if tag == "script" and self.current is not None:
             self.scripts.append("".join(self.current))
             self.current = None
+        if tag == "a" and self.card is not None:
+            self.cards.append(self.card)
+            self.card = None
 
 
 def structured_nodes(value):
@@ -329,8 +350,25 @@ def parse_events(body, source, now):
             except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
                 continue
             events[event["url"]] = event
+    if source.get("format") == "sicc-cards":
+        for href, fragments in parser.cards:
+            schedule = re.search(r"\b(\d{2})/(\d{2})/(\d{4})\s+(\d{2}):(\d{2})(?!\d)", plain(" ".join(fragments)))
+            if not schedule:
+                continue
+            day, month, year, hour, minute = schedule.groups()
+            try:
+                url = canonical_url(href, source)
+                candidate = event_record({
+                    "url": url, "title": "Actividad de la Sociedad Israelita",
+                    "start": f"{year}-{month}-{day}T{hour}:{minute}:00",
+                    "source": source["name"], "category": source["category"],
+                    "verified": now.astimezone(CASARES).date().isoformat(),
+                })
+            except (ValueError, OverflowError):
+                continue
+            events.setdefault(url, candidate)
     if not events:
-        raise SourceError("calendar has no usable structured Event records", "invalid")
+        raise SourceError("calendar has no usable dated events", "invalid")
     return list(events.values())
 
 
@@ -345,9 +383,10 @@ class SameOriginRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(url, headers=None, limit=LIMIT):
+def fetch(url, headers=None, limit=LIMIT, *, method="GET"):
     opener = build_opener(SameOriginRedirect())
-    request = Request(url, headers={"User-Agent": AGENT, "Accept-Encoding": "identity", **(headers or {})})
+    request = Request(url, method=method,
+                      headers={"User-Agent": AGENT, "Accept-Encoding": "identity", **(headers or {})})
     for attempt in range(2):
         delay = 1
         try:
@@ -368,7 +407,9 @@ def fetch(url, headers=None, limit=LIMIT):
                     return status, error.headers, b""
                 retry_after = error.headers.get("Retry-After")
             if status not in {429, 500, 502, 503, 504} or retry_after not in {None, "0", "1", "2"}:
-                raise SourceError(f"HTTP {status}", "blocked" if status in {401, 403, 451} else "unavailable") from error
+                retry_at = retry_time(retry_after)
+                raise SourceError(f"HTTP {status}", "blocked" if status in {401, 403, 451} else "unavailable",
+                                  retry_at) from error
             failure = f"HTTP {status}"
             if retry_after is not None:
                 delay = int(retry_after)
@@ -379,6 +420,17 @@ def fetch(url, headers=None, limit=LIMIT):
         if attempt == 0:
             time.sleep(delay)
     raise SourceError(failure)
+
+
+def retry_time(value):
+    if not value:
+        return None
+    now = datetime.now(UTC)
+    try:
+        until = now + timedelta(seconds=min(int(value), 86400)) if value.isdecimal() else parsedate_to_datetime(value)
+        return min(until.astimezone(UTC), now + timedelta(days=1)).isoformat(timespec="seconds")
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 
 def robots_allows(body, url):
@@ -442,30 +494,32 @@ def refresh_source(source, previous, now, request=fetch):
     if (origin.scheme != "https" or feed.scheme != "https" or not origin.hostname
             or feed.netloc != origin.hostname):
         raise SourceError("feed configuration must use its publisher's HTTPS origin", "blocked")
-    robots_url = urljoin(source["url"], "/robots.txt")
-    try:
-        status, _, body = request(robots_url, limit=256_000)
-    except SourceError as error:
-        raise SourceError(f"robots check: {error}", error.status) from error
-    if status == 200:
-        # A WordPress security/challenge page is not a robots policy.
-        if body.lstrip().startswith(b"<"):
-            raise SourceError("invalid robots response", "invalid")
-        if not robots_allows(body, source["feed"]):
-            raise SourceError("feed access disallowed by robots.txt", "blocked")
-    elif status not in {404, 410}:
-        raise SourceError(f"robots returned HTTP {status}")
-    validators = previous.get("validators", {}) if previous.get("feed") == source["feed"] else {}
-    calendar = source.get("format") == "events-html"
+    checked = now.isoformat(timespec="seconds")
+    same_feed = previous.get("feed") == source["feed"]
+    robots_checked = previous.get("robotsChecked") if same_feed else None
+    if not robots_checked or now - datetime.fromisoformat(robots_checked) >= timedelta(minutes=source.get("robotsMinutes", 0)):
+        try:
+            status, _, body = request(urljoin(source["url"], "/robots.txt"), limit=256_000)
+        except SourceError as error:
+            raise SourceError(f"robots check: {error}", error.status, error.retry_after) from error
+        if status == 200:
+            if body.lstrip().startswith(b"<"):
+                raise SourceError("invalid robots response", "invalid")
+            if not robots_allows(body, source["feed"]):
+                raise SourceError("feed access disallowed by robots.txt", "blocked")
+        elif status not in {404, 410}:
+            raise SourceError(f"robots returned HTTP {status}")
+        robots_checked = checked
+    validators = previous.get("validators", {}) if same_feed else {}
+    calendar = source.get("format") in {"events-html", "sicc-cards"}
     headers = {"Accept": "text/html" if calendar else "application/rss+xml, application/atom+xml, application/xml, text/xml",
                **validators}
     try:
         status, response, body = request(source["feed"], headers=headers)
     except SourceError as error:
-        raise SourceError(f"feed request: {error}", error.status) from error
-    checked = now.isoformat(timespec="seconds")
+        raise SourceError(f"feed request: {error}", error.status, error.retry_after) from error
     if status == 304 and validators and previous.get("lastSuccess"):
-        return {**previous, "lastSuccess": checked, "status": "unchanged"}
+        return {**previous, "lastSuccess": checked, "status": "unchanged", "robotsChecked": robots_checked}
     if status != 200:
         raise SourceError(f"feed returned HTTP {status}", "blocked" if status == 410 else "unavailable")
     incoming = parse_events(body, source, now) if calendar else parse_feed(body, source, now)
@@ -491,6 +545,7 @@ def refresh_source(source, previous, now, request=fetch):
     return {
         **previous, key: retained,
         "feed": source["feed"],
+        "robotsChecked": robots_checked,
         "status": "ok" if changed else "unchanged",
         "lastSuccess": checked,
         "validators": {header: response[key] for header, key in
@@ -509,10 +564,11 @@ def collect(sources, previous, now, request=fetch, *, scheduled=False):
         prior = previous[source["id"]]
         if not source.get("feed"):
             return prior
-        if scheduled and prior.get("lastAttempt"):
+        if scheduled and prior.get("feed", source["feed"]) == source["feed"] and prior.get("lastAttempt"):
             delay = source.get("minutes", 30)
             delay = min(1440, delay * (2 ** min(prior.get("failures", 0), 3)))
-            if now - datetime.fromisoformat(prior["lastAttempt"]) < timedelta(minutes=delay):
+            if (now - datetime.fromisoformat(prior["lastAttempt"]) < timedelta(minutes=delay)
+                    or (prior.get("retryAfter") and now < datetime.fromisoformat(prior["retryAfter"]))):
                 return prior
         metrics = {"requests": 0, "bytes": 0}
         started = time.monotonic()
@@ -526,13 +582,18 @@ def collect(sources, previous, now, request=fetch, *, scheduled=False):
         try:
             result = refresh_source(source, prior, now, measured)
             result["failures"] = 0
+            result.pop("retryAfter", None)
         except SourceError as error:
             result = {**prior, "status": error.status, "failures": prior.get("failures", 0) + 1}
+            if error.retry_after:
+                result["retryAfter"] = error.retry_after
             metrics["error"] = str(error)
         result["lastAttempt"] = now.isoformat(timespec="seconds")
         metrics["seconds"] = round(time.monotonic() - started, 3)
         new_items = [item for item in result["articles"] if item["via"] != item["url"]]
         metrics["latestPublication"] = new_items[0]["published"] if new_items else None
+        if new_items:
+            metrics["newestAgeMinutes"] = round((now - sort_time(new_items[0]["published"])).total_seconds() / 60, 1)
         metrics["lastSuccess"] = result["lastSuccess"]
         metrics["failures"] = result["failures"]
         print(json.dumps({"source": source["id"], "status": result["status"], **metrics}), file=sys.stderr)
@@ -554,6 +615,11 @@ def seed_state(sources, seed):
                 article(source, record["title"], record["url"], record["published"], [record["category"]])
             )
     return state
+
+
+def authorized_sources(sources):
+    return [source for source in sources
+            if source.get("acceptance") == "ACTIVE" and source.get("feed") and source.get("reuseEvidence")]
 
 
 def public_edition(sources, state, seed_date, attempt):
@@ -591,20 +657,21 @@ def main():
     seed = read_json(ROOT / "data" / "seed.json")
     agenda = ROOT / "data" / "agenda.json"
     demo_events = [event_record(record) for record in read_json(agenda)] if agenda.is_file() else []
-    if args.authorized:
-        sources = [source for source in sources if source.get("acceptance") == "ACTIVE" and source.get("reuseEvidence")]
-        if not sources:
-            parser.error("no configured source has verified acquisition and recorded reuse evidence")
+    to_collect = authorized_sources(sources) if args.authorized else sources
+    if args.authorized and not to_collect:
+        parser.error("no configured source has verified acquisition and recorded reuse evidence")
     with edition_lock(args.state.with_suffix(".lock")):
         state = seed_state(sources, seed)
         attempt = None
         if args.state.exists():
             saved = read_json(args.state)
-            state.update({key: saved["sources"][key] for key in state if key in saved["sources"]})
+            state.update({source["id"]: saved["sources"][source["id"]] for source in to_collect
+                          if source["id"] in saved["sources"]})
             attempt = saved["lastAttempt"]
         if args.command == "refresh":
             now = datetime.now(UTC)
-            state = collect(sources, state, now, scheduled=True) if args.authorized else collect(sources, state, now)
+            state.update(collect(to_collect, state, now, scheduled=True) if args.authorized
+                         else collect(to_collect, state, now))
             attempt = now.isoformat(timespec="seconds")
             write_json(args.state, {"lastAttempt": attempt, "sources": state})
         shutil.copytree(ROOT / "site", args.out, dirs_exist_ok=True)

@@ -20,6 +20,7 @@ const files = new Map([
   ["", "dist/index.html"], ["index.html", "dist/index.html"], ["news.json", "dist/news.json"],
   ["assets/style.css", "dist/assets/style.css"], ["assets/theme.js", "dist/assets/theme.js"],
   ["assets/app.mjs", "dist/assets/app.mjs"], ["assets/model.mjs", "dist/assets/model.mjs"],
+  ["assets/weather.mjs", "dist/assets/weather.mjs"],
   ["assets/semantic.mjs", "dist/assets/semantic.mjs"], ["assets/pampa.jpg", "dist/assets/pampa.jpg"],
   ["assets/favicon.ico", "dist/assets/favicon.ico"], ["legacy", "tests/fixtures/historical.html"],
 ]);
@@ -105,6 +106,51 @@ async function measurePage(label, options) {
   return violations;
 }
 
+async function verifySharedWeather() {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const published = "https://lgblissed.github.io/casares-news-revival/";
+  const forecastUrl = "https://raw.githubusercontent.com/LGblissed/casares-news-revival/casares-state/weather.json";
+  const start = new Date("2026-12-04T15:00:00Z");
+  let navigations = 0;
+  let forecasts = 0;
+  await page.clock.install({ time: start });
+  await page.route(published + "**", async route => {
+    if (route.request().isNavigationRequest()) navigations++;
+    const file = files.get(route.request().url().slice(published.length));
+    if (!file) return route.fulfill({ status: 404 });
+    return route.fulfill({ path: file, contentType: extensions[file.split(".").at(-1)] });
+  });
+  await page.route(forecastUrl, route => {
+    const step = forecasts++;
+    return route.fulfill({
+      headers: { "Access-Control-Allow-Origin": "*" },
+      json: {
+        version: 1, observedAt: new Date(+start + step * 30 * 60_000).toISOString(),
+        current: { temperature: step === 0 ? 18 : 21, code: 0, isDay: step === 0 },
+        days: [4, 5, 6, 7, 8].map(day => ({
+          date: `2026-12-0${day}`, code: 0, min: 14, max: 24, rain: 10, wind: 18, gusts: 25, uv: 4,
+        })),
+      },
+    });
+  });
+  await page.goto(published);
+  await page.locator(stories).first().waitFor();
+  const summary = page.locator("#weather-summary");
+  await summary.filter({ hasText: "18 °C" }).waitFor();
+  assert.equal(await summary.locator("[aria-hidden]").textContent(), "☀");
+  await summary.click();
+  assert.equal(await page.locator("#weather-days li").count(), 5);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  const headline = await page.locator("#lead h2 a").textContent();
+  await page.clock.fastForward(30 * 60_000 + 1000);
+  await summary.filter({ hasText: "21 °C" }).waitFor();
+  assert.equal(await summary.locator("[aria-hidden]").textContent(), "☾");
+  assert.equal(await page.locator("#lead h2 a").textContent(), headline);
+  assert.equal(navigations, 1);
+  assert.equal(forecasts, 2);
+  await page.close();
+}
+
 try {
   browser = await chromium.launch(process.env.CASARES_BROWSER_CHANNEL
     ? { channel: process.env.CASARES_BROWSER_CHANNEL } : {});
@@ -134,6 +180,17 @@ try {
   await desktop.locator(stories).first().waitFor();
   assert.equal(await desktop.locator(stories).count(), 6);
   assert.equal(await desktop.locator("#lead h2 a").getAttribute("href"), edition.articles[0].url);
+  const leadSource = edition.sources.find(source => source.id === edition.articles[0].source);
+  assert.equal(await desktop.locator("#lead .source-tag").textContent(), leadSource.name);
+  assert.equal(await desktop.locator("#lead .source-tag").getAttribute("href"), leadSource.url);
+  assert.equal(await desktop.locator("#list").evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length), 3);
+  assert.equal(await desktop.locator("#result-count").textContent(), "");
+  assert.equal(await desktop.locator("#source-list li span").count(), 0);
+  const weather = desktop.locator("#weather-summary");
+  await weather.press("Enter");
+  assert.equal(await desktop.getByRole("link", { name: "Alertas oficiales del SMN", exact: true }).isVisible(), true);
+  await weather.press("Escape");
+  assert.equal(await desktop.getByRole("link", { name: "Alertas oficiales del SMN", exact: true }).isVisible(), false);
 
   const search = desktop.getByRole("searchbox", { name: "Buscar titulares", exact: true });
   const more = desktop.getByRole("button", { name: "Mostrar más noticias", exact: true });
@@ -145,6 +202,7 @@ try {
   await desktop.locator("#category").selectOption("Deportes");
   await desktop.locator("#source").selectOption("casares-hoy");
   assert.equal(await desktop.locator(stories).count(), 1);
+  assert.equal(await desktop.locator("#result-count").textContent(), "1 noticia");
   await search.fill("resultado que no existe");
   await desktop.getByRole("button", { name: "Limpiar filtros", exact: true }).click();
   assert.equal(await desktop.evaluate(() => document.activeElement.id), "search");
@@ -216,12 +274,18 @@ try {
     "https://casares.gob.ar/farmacias-de-turno/");
   assert.equal(await desktop.locator("footer p").first().textContent(),
     "Creado por Andrés Milla y Lautaro Grondona.");
+  assert.deepEqual(await desktop.locator(".credit a").evaluateAll(links => links.map(link => link.href)),
+    ["https://github.com/Pastorsin", "https://github.com/LGblissed"]);
+  await desktop.locator("#fuentes summary").click();
+  assert.equal(await desktop.locator("#source-list li a").count(), edition.sources.length);
+  assert.equal(await desktop.locator("#source-list li a").first().evaluate(el => getComputedStyle(el).borderRadius), "8px");
 
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true,
     hasTouch: true, colorScheme: "light" });
   await mobile.goto(url);
   await mobile.locator(stories).first().waitFor();
   assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth === innerWidth), true);
+  assert.equal(await mobile.locator("#list").evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length), 1);
   const darkMode = mobile.getByRole("button", { name: "Modo oscuro", exact: true });
   await darkMode.click();
   await mobile.reload();
@@ -264,6 +328,7 @@ try {
   }
   assert.deepEqual({ desktopViolations, mobileViolations, darkViolations },
     { desktopViolations: [], mobileViolations: [], darkViolations: [] });
+  await verifySharedWeather();
   console.log("Chromium checks passed. Screenshots saved to", snapshots);
 } finally {
   await browser?.close();

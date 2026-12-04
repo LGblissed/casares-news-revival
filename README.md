@@ -64,7 +64,7 @@ node node_modules/playwright/cli.js install chromium
 node tests/browser.mjs
 ```
 
-On Linux CI, install Chromium with `--with-deps`. The browser suite serves the site beneath `/demo/` to exercise relative URLs as they work on GitHub Project Pages. Offline CI uses the fallback edition and serves all fixtures on localhost.
+CI uses preinstalled Google Chrome on `ubuntu-24.04` and records its version. Playwright, axe-core and RDFLib retain their explicit versions. The browser suite serves the fallback beneath `/demo/` with fixtures on localhost to exercise project-relative URLs. Use the Playwright Chromium installation above to reproduce the browser suite on a local machine. [Runner software inventory](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md)
 
 ### Screenshots
 
@@ -78,22 +78,20 @@ Run `python scripts/package_release.py` and serve `.preview/release/public/` fro
 
 For GitHub Pages on an authorized repository:
 
-1. Choose **GitHub Actions** under **Settings → Pages**. Keep the original repositories as the historical upstreams.
-2. Run **Verify Casares News** and inspect the browser and demo artifacts. Run **Refresh Casares News** with **check** to probe publisher feeds without deploying.
-3. Dispatch **demo** for a labeled fallback deployment after reviewing the linked metadata and source terms. The Pages artifact includes the same source ZIP as the demo package.
-4. After verifying endpoints and reuse terms, mark each approved entry `ACTIVE` and add its `reuseEvidence`. Then set `CASARES_LIVE=true`. This enables manual **live** deployments and a 30-minute scheduler on the default branch. Per-source cadence may be slower. A live run with zero working feeds leaves the deployed edition available. The Actions cache retains per-source snapshots and validators. Cache eviction can remove the collection history from the next successful build. Workflow failure alerts depend on the repository's GitHub notification settings.
+1. Choose **GitHub Actions** under **Settings → Pages**. A push to `main` runs the full CI suite. Pages uses the latest successful `main` push, including for scheduled updates. The **check** mode probes candidates independently and never publishes.
+2. Activate the existing repository once with `scripts/Activate-Production.ps1` from personal PowerShell. It uses a normal push, waits for CI, enables `CASARES_LIVE=true`, verifies LIVE and waits for a later scheduled run. The existing preview tag and its history remain available.
+3. Scheduled runs at minute 17 and 47 use per-source cadence and skip publication when the public digest and verified code revision are unchanged. The status summary reports the latest successful acquisition, current issue, and request metrics. A newly persistent incident marks the run as failed once. Configure GitHub’s failed-workflow notifications for the maintainers.
 
-Refresh jobs run serially. Deployment jobs use the dedicated Pages environment and its scoped permissions. No secrets are needed. For a different host, run `python edition.py refresh` under an equivalent scheduler and publish a successful build. [GitHub Pages workflow documentation](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
+The append-only `casares-state` branch stores validated metadata, HTTP validators, alert state and the most recent publishable edition. Routine checkpoints do not enter `main` or trigger CI. The collector can resume from validated public data if the state branch is missing. A missing public edition is repaired from a valid checkpoint after two failed probes. GitHub can delay scheduled runs or disable schedules after 60 days without repository activity. Review [Actions](https://github.com/LGblissed/casares-news-revival/actions) after prolonged inactivity and re-enable **Refresh Casares News** if needed. [Schedule limits](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule) · [Why Actions Cache is temporary](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy) · [Contributing](docs/CONTRIBUTING.md)
 
-To resume the existing preview release, use `scripts/Continue-Preview.ps1` from the source checkout in PowerShell. It verifies the target branch and history, then publishes the correction and repository reorganization as separate commits, runs CI, and deploys and verifies the demo before finalizing the prerelease. [Contributing](docs/CONTRIBUTING.md)
+Weather uses one Open-Meteo request per half-hour collection slot for Carlos Casares. Only the shared static forecast is delivered to readers from the state branch. This keeps forecast-only updates independent of Pages deployments. The forecast uses °C, km/h and Buenos Aires local dates. The widget marks stale conditions and retains the last usable forecast through an outage. The project uses the non-commercial API and credits Open-Meteo and CC BY 4.0 in the weather panel. [API terms](https://open-meteo.com/en/terms) · [Data license](https://open-meteo.com/en/licence) · [Official alerts](https://ws2.smn.gob.ar/advertencias)
 
 ## Source policy and known limits
 
-- Publisher pages and publication dates underpin the fallback. Technical acquisition and reuse statuses are documented per source and kept separate from linked content. The preview has no verified active automated publisher. [Source registry](docs/SOURCE-REGISTRY.md)
+- Publisher pages and publication dates underpin the fallback. Production adds factual municipal records and keeps the curated links. The four newspaper feeds and cultural cards remain candidates. [Source registry](docs/SOURCE-REGISTRY.md)
 - The site displays link metadata and does not republish bodies, publisher images, video, or advertising. Public feed access and robots directives govern technical availability. Headline reuse remains subject to each publisher's terms.
 - Stable identity is scoped to a normalized publication URL. If a publisher changes a permalink, the new URL may appear as a separate item. Parallel coverage at different outlets remains available as separate publications.
 - Push subscriptions, Telegram, the old API routes, and historical article IDs are outside the revival runtime. The original code contains those contracts and stays available upstream. RDF file exports remain available under **Datos**.
-- Live publisher ingestion awaits technical verification and reuse clearance. The deployment and candidate checks are tracked in [GitHub Actions](https://github.com/LGblissed/casares-news-revival/actions).
 
 ## License and attribution
 
