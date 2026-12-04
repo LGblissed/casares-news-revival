@@ -211,35 +211,55 @@ try {
     }
     Run git @('clone', '--single-branch', '--branch', 'main', '--no-tags', '-c', 'core.autocrlf=false', "$repoUrl.git", $checkout)
     Run git @('-C', $checkout, 'merge-base', '--is-ancestor', $baseline, 'HEAD')
-    $paths = @('.github/workflows/pages.yml', 'README.md', 'edition.py', 'data/sources.json', 'data/territory.json', 'docs/ACQUISITION.md',
-        'docs/CONTEXTUAL-ACQUISITION.md', 'scripts/Activate-Production.ps1', 'scripts/audit_acquisition.py',
+    $earlierPaths = @('.github/workflows/pages.yml', 'README.md', 'edition.py', 'data/sources.json', 'data/territory.json', 'docs/ACQUISITION.md',
+        'docs/CONTEXTUAL-ACQUISITION.md', 'scripts/audit_acquisition.py',
         'scripts/audit_context.py', 'scripts/production.py', 'scripts/territorial.py', 'tests/test_acquisition.py',
         'tests/test_edition.py', 'tests/test_territorial.py', 'tests/fixtures/context-sample.json',
-        'site/index.html', 'site/assets/app.mjs', 'site/assets/model.mjs', 'site/assets/style.css',
-        'tests/browser.mjs', 'tests/site.test.mjs', 'docs/EXPERIENCIA.md', 'docs/FINAL-RELEASE-REPORT.md')
+        'site/assets/model.mjs', 'tests/site.test.mjs', 'docs/FINAL-RELEASE-REPORT.md')
+    $mobilePaths = @('site/index.html', 'site/assets/app.mjs', 'site/assets/style.css',
+        'tests/browser.mjs', 'docs/EXPERIENCIA.md', 'scripts/Activate-Production.ps1')
+    # The last locally audited candidate can have a different commit ID after publishing.
+    $previousMobile = @{
+        'site/index.html' = '74bf93ccf302fe94b1370839968ba96bb6c8b023733f0e5fe0dfeea7e68431bd'
+        'site/assets/app.mjs' = '130fe9f53dd59982e1d4f033f08f459b46d57645171642aafe2a172bab6deb12'
+        'site/assets/style.css' = '64279ff82f419f3c08135f365a474229660a8545e649ec1ce9603c0acec5ce42'
+        'tests/browser.mjs' = 'bd5479548c904d657e49a6f6bd69a6330055f04efb05562b97de1a16a12c4206'
+        'docs/EXPERIENCIA.md' = 'f11a4809cd7c70102d44840da37bf032c57843e2ac10810216cb6edc8204d91a'
+        'scripts/Activate-Production.ps1' = '025221960912fa9bf53834c38ff3ebfa8f35163ed67ed3e41c7c9aa35efc713c'
+    }
+    $paths = $earlierPaths + $mobilePaths
     $changed = @()
     foreach ($path in $paths) {
         $source = Join-Path $root $path
         $destination = Join-Path $checkout $path
         if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing local release file: $path." }
-        if ((Test-Path -LiteralPath $destination -PathType Leaf) -and
-            (Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $destination).Hash) { continue }
-        if (Run git @('-C', $checkout, 'diff', '--name-only', $baseline, 'HEAD', '--', $path)) {
+        $remoteHash = if (Test-Path -LiteralPath $destination -PathType Leaf) { (Get-FileHash -LiteralPath $destination).Hash }
+        if ((Get-FileHash -LiteralPath $source).Hash -eq $remoteHash) { continue }
+        if ((Run git @('-C', $checkout, 'diff', '--name-only', $baseline, 'HEAD', '--', $path)) -and
+            (!$previousMobile.ContainsKey($path) -or $previousMobile[$path] -ne $remoteHash)) {
             throw "A different edit to $path is already on main."
         }
         Copy-Item -LiteralPath $source -Destination $destination
         $changed += $path
     }
     if ($changed.Count -gt 0) {
-        Run git (@('-C', $checkout, '-c', 'core.autocrlf=false', 'add', '--') + $changed)
-        $staged = Run git @('-C', $checkout, 'diff', '--cached', '--name-only')
-        if ($staged | Where-Object { $_ -cnotin $paths }) { throw 'Unexpected change staged.' }
         & (Join-Path $checkout 'scripts/Publish-Preview.ps1') -AuditOnly
         $hooks = Join-Path $job 'no-hooks'
         $null = New-Item -ItemType Directory -Path $hooks
         $email = "$($user.id)+LGblissed@users.noreply.github.com"
-        Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'user.name=LGblissed',
-            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Refine mobile reading and integrate contextual acquisition')
+        $parts = @(
+            @{ paths = $earlierPaths; message = 'Integrate approved acquisition and scheduled trigger changes' }
+            @{ paths = $mobilePaths; message = 'Integrate the Bento and Identidad Casarense mobile experience' }
+        )
+        foreach ($part in $parts) {
+            $toStage = @($part.paths | Where-Object { $_ -cin $changed })
+            if ($toStage.Count -eq 0) { continue }
+            Run git (@('-C', $checkout, '-c', 'core.autocrlf=false', 'add', '--') + $toStage)
+            $staged = @(Run git @('-C', $checkout, 'diff', '--cached', '--name-only'))
+            if (Compare-Object $staged $toStage -CaseSensitive) { throw 'Unexpected staged paths.' }
+            Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'user.name=LGblissed',
+                '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', $part.message)
+        }
         if (!$PrepareOnly) {
             Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'push.followTags=false',
                 '-c', 'credential.https://github.com.helper=', '-c', 'credential.https://github.com.helper=!gh auth git-credential',
