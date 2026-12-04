@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <title>Fixture de pruebas</title>
+  <item>
+    <title><![CDATA[<b>Árboles &amp; cultura</b>]]></title>
+    <link>https://example.test/club/?utm_source=feed</link>
+    <pubDate>Wed, 02 Dec 2026 23:45:00 -0300</pubDate>
+    <category>Cultura</category>
+    <description>Fixture only. Never included in production data.</description>
+  </item>
+  <item>
+    <title>Titular antiguo</title>
+    <link>http://www.example.test/club#nota</link>
+    <pubDate>Thu, 03 Dec 2026 02:45:00 GMT</pubDate>
+    <category>Cultura</category>
+  </item>
+  <item>
+    <title>Fecha o URL inválida</title>
+    <link>https://elsewhere.test/otro/</link>
+    <pubDate>bad date</pubDate>
+  </item>
+</channel></rss>

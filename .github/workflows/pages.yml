@@ -1,0 +1,92 @@
+name: Refresh Casares News
+run-name: Casares News (${{ inputs.mode || 'live' }})
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Run a publisher check, publish the fallback edition, or refresh and publish
+        type: choice
+        options: [check, demo, live]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: casares-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: (github.event_name == 'workflow_dispatch' && inputs.mode != 'live') || vars.CASARES_LIVE == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      source_alert: ${{ steps.health.outputs.alert }}
+    env:
+      EDITION_MODE: ${{ inputs.mode || 'live' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - uses: actions/cache/restore@v5
+        if: env.EDITION_MODE == 'live'
+        with:
+          path: .cache/edition.json
+          key: casares-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: casares-v1-
+      - name: Build or refresh the edition
+        id: collect
+        run: |
+          if [ "$EDITION_MODE" = demo ]; then
+            python edition.py build --state .cache/demo-only.json
+          elif [ "$EDITION_MODE" = check ]; then
+            python edition.py refresh
+          else
+            python edition.py refresh --authorized
+          fi
+      - uses: actions/cache/save@v5
+        if: always() && env.EDITION_MODE == 'live' && hashFiles('.cache/edition.json') != ''
+        with:
+          path: .cache/edition.json
+          key: casares-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - run: python scripts/package_release.py --out .preview/deploy
+        if: env.EDITION_MODE != 'check'
+      - uses: actions/upload-pages-artifact@v4
+        if: env.EDITION_MODE != 'check'
+        with:
+          path: .preview/deploy/public/
+      - name: Summarize source health
+        id: health
+        if: always() && env.EDITION_MODE == 'live' && hashFiles('.cache/edition.json') != ''
+        run: python scripts/source_health.py
+
+  deploy:
+    if: github.event_name == 'schedule' || inputs.mode != 'check'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
+
+  source-alert:
+    needs: build
+    if: always() && needs.build.outputs.source_alert == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: |
+          echo "::error::Persistent publisher failure or stale data. Review the source health summary."
+          exit 1

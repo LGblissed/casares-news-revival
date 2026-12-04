@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Fixture de pruebas</title>
+  <entry>
+    <title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">Biblioteca <em>abierta</em></div></title>
+    <link rel="alternate" href="/biblioteca/"/>
+    <link rel="self" href="/entry/1"/>
+    <published>2026-12-02</published>
+    <updated>2026-12-03T03:00:00Z</updated>
+    <category term="Educación"/>
+  </entry>
+</feed>

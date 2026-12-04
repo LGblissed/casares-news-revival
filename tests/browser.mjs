@@ -1,0 +1,264 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { chromium } from "playwright";
+
+const edition = JSON.parse(await readFile(new URL("../dist/news.json", import.meta.url), "utf8"));
+const snapshots = resolve(process.env.CASARES_SCREENSHOTS || ".preview/screenshots");
+const stories = "#list .story";
+await mkdir(snapshots, { recursive: true });
+const downloads = resolve(snapshots, "downloads");
+await mkdir(downloads, { recursive: true });
+const axePath = createRequire(import.meta.url).resolve("axe-core/axe.min.js");
+const liveRoot = process.env.CASARES_LIVE_DIST;
+
+const extensions = { html: "text/html", mjs: "text/javascript", js: "text/javascript", css: "text/css",
+  json: "application/json", jpg: "image/jpeg", ico: "image/x-icon" };
+const files = new Map([
+  ["", "dist/index.html"], ["index.html", "dist/index.html"], ["news.json", "dist/news.json"],
+  ["assets/style.css", "dist/assets/style.css"], ["assets/theme.js", "dist/assets/theme.js"],
+  ["assets/app.mjs", "dist/assets/app.mjs"], ["assets/model.mjs", "dist/assets/model.mjs"],
+  ["assets/semantic.mjs", "dist/assets/semantic.mjs"], ["assets/pampa.jpg", "dist/assets/pampa.jpg"],
+  ["assets/favicon.ico", "dist/assets/favicon.ico"], ["legacy", "tests/fixtures/historical.html"],
+]);
+const server = createServer(async (request, response) => {
+  const live = request.url.startsWith("/live/");
+  const relative = request.url.replace(/^\/(demo|live)\//, "");
+  const asset = files.get(relative);
+  const path = live ? (liveRoot && asset?.startsWith("dist/") && resolve(liveRoot, asset.slice(5))) : asset;
+  if (!path) {
+    response.writeHead(404).end();
+    return;
+  }
+  try {
+    const type = extensions[path.split(".").at(-1)];
+    const body = await readFile(path);
+    response.writeHead(200, { "Content-Type": type }).end(body);
+  } catch {
+    response.writeHead(500).end();
+  }
+});
+await new Promise(resolveReady => server.listen(0, "127.0.0.1", resolveReady));
+const url = `http://127.0.0.1:${server.address().port}/demo/`;
+let browser;
+
+async function auditPage(page, label) {
+  const results = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const tags = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+    const result = await window.axe.run(document, { runOnly: { type: "tag", values: tags } });
+    return { violations: result.violations, incomplete: result.incomplete };
+  });
+  await writeFile(resolve(snapshots, `${label}-accessibility.json`), JSON.stringify(results, null, 2));
+  return results.violations.map(({ id, nodes }) => ({ id, targets: nodes.map(({ target }) => target) }));
+}
+
+async function measurePage(label, options) {
+  const page = await browser.newPage(options);
+  await page.addInitScript({ path: axePath });
+  await page.addInitScript(() => {
+    window.readinessMetrics = { lcpMs: null, layoutShiftSum: 0 };
+    new PerformanceObserver(list => {
+      for (const entry of list.getEntries()) window.readinessMetrics.lcpMs = entry.startTime;
+    }).observe({ type: "largest-contentful-paint", buffered: true });
+    new PerformanceObserver(list => {
+      for (const entry of list.getEntries()) {
+        if (!entry.hadRecentInput) window.readinessMetrics.layoutShiftSum += entry.value;
+      }
+    }).observe({ type: "layout-shift", buffered: true });
+  });
+  const requests = [];
+  const problems = [];
+  page.on("request", request => requests.push(request.url()));
+  page.on("response", response => { if (!response.ok()) problems.push(response.url()); });
+  page.on("pageerror", error => problems.push(error.message));
+  await page.goto(url);
+  await page.locator(stories).first().waitFor();
+  await page.locator(".cover img").evaluate(image => image.decode());
+  const metrics = await page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const nav = performance.getEntriesByType("navigation")[0];
+    const transfers = [nav, ...performance.getEntriesByType("resource")];
+    return {
+      ...window.readinessMetrics,
+      viewport: { width: innerWidth, height: innerHeight },
+      domContentLoadedMs: nav.domContentLoadedEventEnd,
+      loadMs: nav.loadEventEnd,
+      editionVisibleByMs: performance.now(),
+      encodedBodyBytes: transfers.reduce((sum, entry) => sum + entry.encodedBodySize, 0),
+      resources: transfers.map(({ name, encodedBodySize }) => ({ name, encodedBodySize })),
+    };
+  });
+  metrics.requests = requests;
+  metrics.errors = problems;
+  metrics.chromium = browser.version();
+  await writeFile(resolve(snapshots, `${label}-performance.json`), JSON.stringify(metrics, null, 2));
+  await page.screenshot({ path: resolve(snapshots, `${label}.png`), fullPage: true });
+  const violations = await auditPage(page, label);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.close();
+  assert.deepEqual(problems, []);
+  assert.ok(requests.every(request => request.startsWith(url)), "unexpected third-party request");
+  assert.ok(metrics.encodedBodyBytes > 0 && metrics.encodedBodyBytes <= 300 * 1024, "edition payload exceeds 300 KiB");
+  return violations;
+}
+
+try {
+  browser = await chromium.launch(process.env.CASARES_BROWSER_CHANNEL
+    ? { channel: process.env.CASARES_BROWSER_CHANNEL } : {});
+  console.log("Chromium started:", browser.version());
+  const desktop = await browser.newPage({ viewport: { width: 1365, height: 1000 }, colorScheme: "light" });
+  const errors = [];
+  desktop.on("pageerror", error => errors.push(error));
+  let blockEdition = true;
+  let nextEdition;
+  let releaseResponse;
+  const holdResponse = new Promise(resolveResponse => { releaseResponse = resolveResponse; });
+  await desktop.route("**/news.json", async route => {
+    await holdResponse;
+    if (blockEdition) return route.fulfill({ status: 503 });
+    if (nextEdition) return route.fulfill({ json: nextEdition });
+    return route.continue();
+  });
+  await desktop.goto(url, { waitUntil: "domcontentloaded" });
+  await desktop.getByText("Cargando la edición…").waitFor();
+  await desktop.keyboard.press("Tab");
+  assert.equal(await desktop.evaluate(() => document.activeElement.textContent), "Ir a las noticias");
+  releaseResponse();
+  await desktop.getByRole("button", { name: "Reintentar" }).waitFor();
+  blockEdition = false;
+  await desktop.getByRole("button", { name: "Reintentar" }).click();
+  await desktop.locator(stories).first().waitFor();
+  assert.equal(await desktop.locator(stories).count(), 6);
+  assert.equal(await desktop.locator("#lead h2 a").getAttribute("href"), edition.articles[0].url);
+
+  const search = desktop.getByRole("searchbox", { name: "Buscar titulares" });
+  await desktop.getByRole("button", { name: "Mostrar más noticias" }).press("Enter");
+  assert.equal(await desktop.locator(stories).count(), 12);
+  assert.equal(await desktop.evaluate(() => document.activeElement.closest("article")?.className), "story");
+  await search.fill("futbol agropecuario");
+  await desktop.getByLabel("Categoría").selectOption("Deportes");
+  await desktop.getByLabel("Medio", { exact: true }).selectOption("casares-hoy");
+  assert.equal(await desktop.locator(stories).count(), 1);
+  await search.fill("resultado que no existe");
+  await desktop.getByRole("button", { name: "Limpiar filtros" }).click();
+  assert.equal(await desktop.evaluate(() => document.activeElement.id), "search");
+  await desktop.getByLabel("Orden cronológico").selectOption("oldest");
+  assert.equal(await desktop.locator(`${stories} time`).first().getAttribute("datetime"), edition.articles.at(-1).published);
+  await desktop.getByRole("link", { name: "Datos" }).click();
+  for (const [format, extension] of Object.entries({ jsonld: "jsonld", rdf: "rdf", ttl: "ttl", nt: "nt", n3: "n3" })) {
+    await desktop.getByLabel("Formato").selectOption(format);
+    const [download] = await Promise.all([
+      desktop.waitForEvent("download"),
+      desktop.getByRole("button", { name: "Descargar" }).click(),
+    ]);
+    assert.equal(download.suggestedFilename(), `casares-news.${extension}`);
+    await download.saveAs(resolve(downloads, download.suggestedFilename()));
+    const body = await readFile(await download.path(), "utf8");
+    assert.ok(body.includes("NewsArticle"));
+    if (format === "rdf") {
+      assert.equal(await desktop.evaluate(xml => {
+        const parsed = new DOMParser().parseFromString(xml, "application/xml");
+        return parsed.getElementsByTagName("parsererror").length;
+      }, body), 0);
+    }
+  }
+  blockEdition = true;
+  await desktop.evaluate(() => window.dispatchEvent(new Event("online")));
+  await desktop.getByText("Sin conexión · Mostrando la edición disponible").waitFor();
+  assert.equal(await desktop.locator(stories).count(), 6);
+
+  // A concurrent publication must not shift the current page or move focus.
+  await desktop.getByLabel("Orden cronológico").selectOption("newest");
+  await desktop.getByRole("button", { name: "Mostrar más noticias" }).press("Enter");
+  const storyLinks = desktop.locator(`${stories} h3 a`);
+  const links = () => storyLinks.evaluateAll(anchors => anchors.map(anchor => anchor.href));
+  const before = await links();
+  const focused = await desktop.evaluate(() => document.activeElement.href);
+  const newest = structuredClone(edition.articles[0]);
+  newest.id = "f".repeat(64);
+  newest.title = "Titular de prueba para simular una inserción";
+  newest.url = new URL("/browser-test-only/", newest.url).href;
+  newest.published = "2026-12-03";
+  nextEdition = { ...edition, articles: [newest, ...edition.articles] };
+  blockEdition = false;
+  await desktop.evaluate(() => window.dispatchEvent(new Event("online")));
+  const viewEdition = desktop.getByRole("button", { name: "Ver nueva edición" });
+  await viewEdition.waitFor();
+  assert.deepEqual(await links(), before);
+  assert.equal(await desktop.evaluate(() => document.activeElement.href), focused);
+  await viewEdition.click();
+  assert.equal(await desktop.locator("#lead a").first().getAttribute("href"), newest.url);
+  assert.equal(await storyLinks.count(), 6);
+  assert.deepEqual(errors, []);
+
+  const primary = desktop.getByRole("navigation", { name: "Principal" });
+  await primary.getByRole("link", { name: "Ciudad" }).click();
+  assert.equal(await desktop.locator("#news-heading").textContent(), "Ciudad");
+  await primary.getByRole("link", { name: "Cultura" }).click();
+  assert.ok((await desktop.locator(`${stories} .label`).allTextContents()).every(label => label === "Cultura"));
+  await primary.getByRole("link", { name: "Deportes" }).click();
+  assert.ok(await storyLinks.count() > 2);
+  await primary.getByRole("link", { name: "Agenda" }).click();
+  await desktop.getByLabel("Período", { exact: true }).selectOption("past");
+  await desktop.getByLabel("Período", { exact: true }).selectOption("upcoming");
+  assert.equal(await desktop.locator("#agenda").isVisible(), true);
+  await primary.getByRole("link", { name: "Servicios" }).click();
+  assert.equal(await desktop.getByRole("link", { name: "Farmacias de turno" }).getAttribute("href"),
+    "https://casares.gob.ar/farmacias-de-turno/");
+  assert.equal(await desktop.locator("footer p").first().textContent(),
+    "Creado por Andrés Milla y Lautaro Grondona.");
+
+  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true,
+    hasTouch: true, colorScheme: "light" });
+  await mobile.goto(url);
+  await mobile.locator(stories).first().waitFor();
+  assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth === innerWidth), true);
+  await mobile.getByRole("button", { name: "Modo oscuro" }).click();
+  await mobile.reload();
+  await mobile.locator(stories).first().waitFor();
+  assert.equal(await mobile.getByRole("button", { name: "Modo oscuro" }).getAttribute("aria-pressed"), "true");
+  await mobile.screenshot({ path: resolve(snapshots, "revival-mobile-dark.png"), fullPage: true });
+  await mobile.addInitScript({ path: axePath });
+  await mobile.setViewportSize({ width: 320, height: 640 });
+  await mobile.reload();
+  await mobile.locator(stories).first().waitFor();
+  assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  const darkViolations = await auditPage(mobile, "mobile-dark-320");
+
+  const empty = await browser.newPage();
+  await empty.route("**/news.json", route => route.fulfill({ json: { ...edition, articles: [] } }));
+  await empty.goto(url);
+  await empty.getByText("Aún no hay noticias disponibles en esta edición.").waitFor();
+  assert.equal(await empty.locator("#download").isDisabled(), true);
+
+  await desktop.goto(url + "legacy");
+  await desktop.screenshot({ path: resolve(snapshots, "original-2021-reconstruction.png"), fullPage: true });
+  const desktopViolations = await measurePage("revival-desktop",
+    { viewport: { width: 1365, height: 1000 }, colorScheme: "light" });
+  const mobileViolations = await measurePage("revival-mobile",
+    { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "light" });
+  if (liveRoot) {
+    const live = JSON.parse(await readFile(resolve(liveRoot, "news.json"), "utf8"));
+    const healthy = new Set(live.sources.filter(source => ["ok", "unchanged"].includes(source.status)).map(source => source.id));
+    const acquired = live.articles.find(article => healthy.has(article.source) && article.via !== article.url);
+    assert.ok(acquired, "live edition contains only fallback articles");
+    const page = await browser.newPage();
+    await page.goto(new URL("../live/", url).href);
+    await page.getByLabel("Medio", { exact: true }).selectOption(acquired.source);
+    await page.getByRole("searchbox", { name: "Buscar titulares" }).fill(acquired.title.slice(0, 120));
+    const link = page.locator(".story h3 a").filter({ hasText: acquired.title }).first();
+    await link.waitFor();
+    assert.equal(await link.getAttribute("href"), acquired.url);
+    assert.equal(await link.textContent(), acquired.title);
+    console.log("Live acquisition presented in Chromium:", acquired.source);
+  }
+  assert.deepEqual({ desktopViolations, mobileViolations, darkViolations },
+    { desktopViolations: [], mobileViolations: [], darkViolations: [] });
+  console.log("Chromium checks passed. Screenshots saved to", snapshots);
+} finally {
+  await browser?.close();
+  await new Promise(resolveClosed => server.close(resolveClosed));
+}

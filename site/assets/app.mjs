@@ -1,0 +1,356 @@
+import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, verifyEdition } from "./model.mjs";
+import { formats, serialize } from "./semantic.mjs";
+
+const byId = id => document.getElementById(id);
+const elements = Object.fromEntries([
+  "cover", "lead", "edition-date", "edition-status", "result-count", "filters", "search", "category",
+  "source", "sort", "list", "empty", "empty-message", "recover", "more", "source-list", "format",
+  "download", "export-status", "theme", "theme-icon", "advanced-link", "avanzado", "new-edition",
+  "noticias", "news-heading", "agenda", "servicios", "events", "agenda-count", "agenda-empty",
+  "agenda-date", "agenda-category", "agenda-period", "agenda-filters",
+].map(id => [id, byId(id)]));
+const zone = "America/Argentina/Buenos_Aires";
+const shortDate = new Intl.DateTimeFormat("es-AR", { dateStyle: "medium", timeZone: zone });
+const fullDate = new Intl.DateTimeFormat("es-AR", { dateStyle: "full", timeZone: zone });
+const dateAndTime = new Intl.DateTimeFormat("es-AR", { dateStyle: "short", timeStyle: "short", timeZone: zone });
+const day = 24 * 60 * 60 * 1000;
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: zone, dateStyle: "short" });
+const timeFormat = new Intl.DateTimeFormat("es-AR", { timeStyle: "short", timeZone: zone });
+const labels = { noticias: "Últimas noticias", ciudad: "Ciudad", cultura: "Cultura", deportes: "Deportes" };
+const navigation = [...document.querySelectorAll("[data-section]")];
+const healthy = ["ok", "unchanged"];
+let edition;
+let sources = new Map();
+let visibleCount = PAGE_SIZE;
+let exportArticles = [];
+let loading = false;
+let lastPayload;
+let activeReadingKey;
+let pendingEdition;
+let currentSection = "noticias";
+
+function node(tag, value, className) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (value) element.textContent = value;
+  return element;
+}
+
+function anchor(value, href, className) {
+  const element = node("a", value, className);
+  element.href = href;
+  return element;
+}
+
+function timestamp(value) {
+  return new Date(value.length === 10 ? value + "T12:00:00-03:00" : value);
+}
+
+function renderTheme() {
+  const dark = (document.documentElement.dataset.theme ?? (systemTheme.matches ? "dark" : "light")) === "dark";
+  elements.theme.setAttribute("aria-pressed", String(dark));
+  elements["theme-icon"].textContent = dark ? "☀" : "☾";
+}
+
+elements.theme.addEventListener("click", () => {
+  const theme = elements.theme.getAttribute("aria-pressed") === "true" ? "light" : "dark";
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem("casares-theme", theme); } catch { /* Session theme still works. */ }
+  renderTheme();
+});
+systemTheme.addEventListener("change", renderTheme);
+renderTheme();
+
+function story(article, featured = false) {
+  const section = node("p", article.kind === "notice" ? "Comunicado oficial · " + article.category : article.category, "label");
+  const heading = node(featured ? "h2" : "h3");
+  heading.append(anchor(article.title, article.url));
+  const meta = node("p", null, "byline");
+  const date = node("time", shortDate.format(timestamp(article.published)));
+  date.dateTime = article.published;
+  meta.append(sources.get(article.source).name, " · ", date);
+  if (!featured) return [section, heading, meta];
+  const read = anchor("Leer en " + sources.get(article.source).name + " ↗", article.url, "read-link");
+  return [section, heading, meta, read];
+}
+
+function storyCard(article) {
+  const card = node("article", null, article.kind === "notice" ? "story notice" : "story");
+  card.append(...story(article));
+  return card;
+}
+
+function showEmpty(message, button) {
+  elements.empty.hidden = false;
+  elements["empty-message"].textContent = message;
+  elements.recover.textContent = button || "";
+  elements.recover.hidden = !button;
+}
+
+function renderArticles() {
+  const filters = {
+    query: elements.search.value,
+    category: elements.category.value,
+    source: elements.source.value,
+    order: elements.sort.value,
+    section: currentSection,
+  };
+  const filtered = !!(filters.query.trim() || filters.category || filters.source || filters.order === "oldest");
+  exportArticles = filterArticles(edition.articles, sources, filters);
+  const [featured] = exportArticles;
+  const showCover = !!featured && !filtered && currentSection === "noticias";
+  elements.cover.hidden = !showCover;
+  elements.lead.replaceChildren(...(showCover ? story(featured, true) : []));
+  const page = pageArticles(showCover ? exportArticles.slice(1) : exportArticles, visibleCount);
+  elements.list.replaceChildren(...page.articles.map(storyCard));
+  elements.list.setAttribute("aria-busy", "false");
+  elements.more.hidden = !page.hasMore;
+  elements.download.disabled = !exportArticles.length;
+  elements["export-status"].textContent = "";
+  const count = exportArticles.length;
+  elements["result-count"].textContent = count === 1 ? "1 noticia" : `${count} noticias`;
+  elements.empty.hidden = !!count;
+  if (!count) {
+    if (filtered) showEmpty("No hay noticias que coincidan con estos filtros.", "Limpiar filtros");
+    else if (currentSection !== "noticias") showEmpty("No hay noticias en esta sección en la edición disponible.");
+    else showEmpty("Aún no hay noticias disponibles en esta edición.", "Volver a cargar");
+  }
+}
+
+function renderAgenda() {
+  const filters = { date: elements["agenda-date"].value, category: elements["agenda-category"].value,
+    past: elements["agenda-period"].value === "past", changes: elements["agenda-period"].value === "changes",
+    now: Date.now() };
+  const events = agendaEvents(edition?.events ?? [], dayFormat.format(new Date()), filters);
+  elements["agenda-count"].textContent = `${events.length} ${events.length === 1 ? "actividad" : "actividades"}`;
+  elements["agenda-empty"].hidden = !!events.length;
+  elements["agenda-empty"].textContent = edition
+    ? "No hay actividades verificadas para esta selección." : "Todavía no se pudo cargar la agenda.";
+  const statuses = { cancelled: "Cancelada", rescheduled: "Reprogramada", postponed: "Postergada" };
+  elements.events.replaceChildren(...events.map(event => {
+    const card = node("article", null, "story event-card");
+    const heading = node("h3");
+    heading.append(anchor(event.title, event.url));
+    const date = node("time", shortDate.format(timestamp(event.start)));
+    date.dateTime = event.start;
+    const when = node("p", null, "byline");
+    when.append(date);
+    if (event.start.length !== 10) when.append(" · " + timeFormat.format(timestamp(event.start)));
+    if (event.end) {
+      const differentDay = event.until !== event.day;
+      const end = event.end.length === 10 || differentDay ? shortDate.format(timestamp(event.end))
+        : timeFormat.format(timestamp(event.end));
+      when.append(" – ", end);
+    }
+    if (event.start.length === 10) when.append(" · Horario sin confirmar");
+    card.append(node("p", statuses[event.status] ? `${event.category} · ${statuses[event.status]}` : event.category, "label"),
+      heading, when, node("p", event.place || "Lugar sin confirmar", "byline"),
+      node("p", [event.organizer || "Organizador sin confirmar", event.price || "Precio sin confirmar", event.access].filter(Boolean).join(" · "), "byline"),
+      node("p", `${event.source} · Verificado el ${shortDate.format(timestamp(event.verified))}`, "byline"));
+    if (event.officialUrl && event.officialUrl !== event.url) card.append(anchor("Sitio de la actividad", event.officialUrl, "read-link"));
+    return card;
+  }));
+}
+
+function selectSection(section) {
+  currentSection = section;
+  const news = Object.hasOwn(labels, section);
+  elements.noticias.hidden = !news;
+  elements.agenda.hidden = section !== "agenda";
+  elements.servicios.hidden = section !== "servicios";
+  navigation.forEach(link => {
+    if (link.dataset.section === section) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  if (news) elements["news-heading"].textContent = labels[section];
+  if (edition) renderArticles();
+  if (section === "agenda") renderAgenda();
+  elements.avanzado.hidden = !news;
+}
+
+function useHash() {
+  const section = location.hash.slice(1);
+  if (navigation.some(link => link.dataset.section === section)) selectSection(section);
+  else if (section === "avanzado") {
+    if (!Object.hasOwn(labels, currentSection)) selectSection("noticias");
+    elements.avanzado.open = true;
+  }
+}
+
+for (const link of navigation) {
+  link.addEventListener("click", () => {
+    if (currentSection !== link.dataset.section) {
+      elements.filters.reset();
+      visibleCount = PAGE_SIZE;
+    }
+    selectSection(link.dataset.section);
+  });
+}
+selectSection("noticias");
+useHash();
+window.addEventListener("hashchange", useHash);
+elements["agenda-filters"].addEventListener("submit", event => event.preventDefault());
+elements["agenda-filters"].addEventListener("input", renderAgenda);
+
+function setOptions(select, options) {
+  const value = select.value;
+  select.replaceChildren(select.options[0], ...options.map(([id, title]) => new Option(title, id)));
+  if (options.some(([id]) => id === value)) select.value = value;
+}
+
+function updateMetadata() {
+  const successes = edition.sources.map(source => source.lastSuccess).filter(Boolean);
+  const last = successes.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+  const date = last || edition.seedDate;
+  elements["edition-date"].textContent = fullDate.format(timestamp(date));
+  elements["edition-date"].dateTime = date;
+  const partial = edition.sources.some(source => !healthy.includes(source.status));
+  if (!last) {
+    elements["edition-status"].textContent = edition.lastAttempt
+      ? "Edición de respaldo · Fuentes sin conexión" : "Edición de respaldo";
+  } else {
+    const stale = Date.now() - Date.parse(last) > day;
+    const label = stale ? "Última edición disponible" : partial ? "Actualización parcial" : "Actualización";
+    elements["edition-status"].textContent = `${label} · ${dateAndTime.format(new Date(last))}`;
+  }
+  elements["source-list"].replaceChildren(...edition.sources.map(source => {
+    const row = node("li");
+    const states = { seed: "Edición de respaldo", unavailable: "Sin conexión", invalid: "Formato sin validar",
+      blocked: "Canal bloqueado o retirado", unchanged: "Sin novedades", ok: "Consulta exitosa" };
+    let label = states[source.status];
+    if (source.acceptance === "PENDING") label += " · Canal automático pendiente";
+    if (source.acceptance === "LINK_ONLY") label = "Enlace informativo";
+    if (source.lastSuccess) {
+      const when = dateAndTime.format(new Date(source.lastSuccess));
+      label += ` · Última consulta válida: ${when}`;
+    }
+    row.append(anchor(source.name, source.url), node("span", label));
+    return row;
+  }));
+  const report = byId("report-link");
+  report.hidden = !edition.reportUrl;
+  if (edition.reportUrl) report.href = edition.reportUrl;
+}
+
+function applyEdition(candidate) {
+  const changed = candidate.key !== activeReadingKey;
+  edition = candidate.data;
+  sources = candidate.sources;
+  lastPayload = candidate.payload;
+  activeReadingKey = candidate.key;
+  pendingEdition = undefined;
+  elements["new-edition"].hidden = true;
+  updateMetadata();
+  if (!changed) return;
+
+  const categories = [...new Set(edition.articles.map(article => article.category))].sort((a, b) =>
+    a.localeCompare(b, "es-AR"));
+  setOptions(elements.category, categories.map(name => [name, name]));
+  const articleSources = new Set(edition.articles.map(article => article.source));
+  setOptions(elements.source, edition.sources.filter(source => articleSources.has(source.id)).map(source => [source.id, source.name]));
+  elements.filters.hidden = !edition.articles.length;
+  const eventCategories = [...new Set((edition.events ?? []).map(event => event.category))].sort((a, b) => a.localeCompare(b, "es-AR"));
+  setOptions(elements["agenda-category"], eventCategories.map(category => [category, category]));
+  elements["agenda-filters"].hidden = !eventCategories.length;
+  renderArticles();
+  renderAgenda();
+}
+
+async function loadEdition() {
+  if (loading) return;
+  loading = true;
+  if (!edition) {
+    elements["edition-status"].textContent = "Cargando la edición…";
+    elements.empty.hidden = true;
+    elements.list.setAttribute("aria-busy", "true");
+  }
+  try {
+    const response = await fetch(new URL("../news.json", import.meta.url), {
+      cache: "no-cache", signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error("Edition request failed");
+    const payload = await response.text();
+    if (payload === lastPayload) {
+      pendingEdition = undefined;
+      elements["new-edition"].hidden = true;
+      updateMetadata();
+      return;
+    }
+    const data = JSON.parse(payload);
+    const candidate = { data, sources: verifyEdition(data), payload, key: readingKey(data) };
+    if (edition && (edition.articles.length || edition.events?.length) && candidate.key !== activeReadingKey) {
+      pendingEdition = candidate;
+      elements["new-edition"].hidden = false;
+      const status = elements["edition-status"];
+      if (status.textContent !== "Nueva edición disponible") status.textContent = "Nueva edición disponible";
+      return;
+    }
+    applyEdition(candidate);
+  } catch {
+    elements.list.setAttribute("aria-busy", "false");
+    elements["edition-status"].textContent = edition
+      ? "Sin conexión · Mostrando la edición disponible" : "Edición no disponible";
+    if (!edition) showEmpty("No se pudo cargar la edición. Volvé a intentar.", "Reintentar");
+  } finally {
+    loading = false;
+  }
+}
+
+elements["new-edition"].addEventListener("click", () => {
+  if (!pendingEdition) return;
+  visibleCount = PAGE_SIZE;
+  applyEdition(pendingEdition);
+  (Object.hasOwn(labels, currentSection) ? elements.noticias : byId(currentSection)).focus({ preventScroll: true });
+});
+
+elements.filters.addEventListener("submit", event => event.preventDefault());
+elements.filters.addEventListener("input", () => {
+  visibleCount = PAGE_SIZE;
+  renderArticles();
+});
+elements.recover.addEventListener("click", () => {
+  if (!edition || !edition.articles.length) {
+    void loadEdition();
+  } else {
+    elements.filters.reset();
+    visibleCount = PAGE_SIZE;
+    renderArticles();
+    elements.search.focus();
+  }
+});
+elements.more.addEventListener("click", () => {
+  const offset = visibleCount;
+  visibleCount += PAGE_SIZE;
+  // Keep existing nodes so keyboard focus and reading position survive pagination.
+  const list = elements.cover.hidden ? exportArticles : exportArticles.slice(1);
+  const newArticles = list.slice(offset, visibleCount);
+  for (const article of newArticles) {
+    elements.list.append(storyCard(article));
+  }
+  elements.more.hidden = list.length <= visibleCount;
+  elements.list.children[offset]?.querySelector("a").focus();
+});
+elements["advanced-link"].addEventListener("click", () => {
+  if (!Object.hasOwn(labels, currentSection)) selectSection("noticias");
+  elements.avanzado.open = true;
+});
+
+elements.download.addEventListener("click", () => {
+  const format = elements.format.value;
+  const { mime, extension } = formats[format];
+  const data = new Blob([serialize(format, exportArticles, sources)], { type: mime + ";charset=utf-8" });
+  const objectUrl = URL.createObjectURL(data);
+  const save = anchor("", objectUrl);
+  save.download = `casares-news.${extension}`;
+  document.body.append(save);
+  save.click();
+  save.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  elements["export-status"].textContent = `Descarga preparada · ${exportArticles.length} noticias`;
+});
+
+window.addEventListener("online", loadEdition);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void loadEdition(); });
+setInterval(() => { if (!document.hidden) void loadEdition(); }, 5 * 60 * 1000);
+void loadEdition();

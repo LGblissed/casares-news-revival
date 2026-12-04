@@ -1,0 +1,46 @@
+[
+  {
+    "title": "Taller navideño de ACCUDI",
+    "start": "2026-12-05T10:30:00-03:00",
+    "end": "2026-12-05T12:00:00-03:00",
+    "place": "Sede de ACCUDI, Moreno 224",
+    "organizer": "Asociación ACCUDI",
+    "category": "Comunidad",
+    "price": "Gratuito",
+    "access": "Para edades de 5 a 9 años, con inscripción previa",
+    "source": "CasaresHoy",
+    "url": "https://casareshoy.com.ar/accudi-realizara-un-taller-navideno-gratuito-para-ninos-y-ninas/",
+    "verified": "2026-12-03"
+  },
+  {
+    "title": "Concierto de fin de año «Gloria» de Antonio Vivaldi",
+    "start": "2026-12-19T19:30:00-03:00",
+    "organizer": "Escuela de Canto Coral de la Sociedad Israelita",
+    "category": "Cultura",
+    "access": "Reserva en el sitio de la Sociedad Israelita",
+    "source": "Sociedad Israelita de Carlos Casares",
+    "url": "https://si-cc.org/actividad/1940/",
+    "verified": "2026-12-03"
+  },
+  {
+    "title": "Fecha del Campeonato Internacional de Speedway",
+    "start": "2027-01-23",
+    "place": "Circuito del Motor Club de Carlos Casares",
+    "category": "Deportes",
+    "source": "Cambio 2000",
+    "url": "https://cambio2000.com.ar/site/speedway-confirmadas-las-12-fechas-mas-dos-entre-argentinos-y-extranjeros-para-el-campeonato-internacional/",
+    "verified": "2026-12-03"
+  },
+  {
+    "title": "Fiesta Nacional del Girasol 2027",
+    "start": "2027-02-05",
+    "end": "2027-02-07",
+    "place": "Parque General San Martín, Carlos Casares",
+    "organizer": "Municipalidad de Carlos Casares",
+    "category": "Cultura",
+    "source": "CasaresHoy",
+    "url": "https://casareshoy.com.ar/5-6-y-7-de-febrero-sera-la-nueva-edicion-de-la-fiesta-nacional-del-girasol/",
+    "officialUrl": "https://fiestanacionaldelgirasol.ar/",
+    "verified": "2026-12-03"
+  }
+]

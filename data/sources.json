@@ -1,0 +1,69 @@
+[
+  {
+    "id": "casares-hoy",
+    "name": "CasaresHoy",
+    "url": "https://casareshoy.com.ar/",
+    "feed": "https://casareshoy.com.ar/feed/",
+    "trailingSlash": true,
+    "acceptance": "PENDING",
+    "minutes": 30,
+    "localKeywords": ["Carlos Casares", "Casares", "casarense", "casarenses", "Moctezuma", "Cadret", "Hortensia", "Ordoqui", "Bellocq", "Colonia Mauricio", "Santo Tomás"]
+  },
+  {
+    "id": "casares-online",
+    "name": "Casares Online",
+    "url": "https://casaresonline.com.ar/",
+    "feed": "https://casaresonline.com.ar/feed/",
+    "trailingSlash": true,
+    "acceptance": "PENDING",
+    "minutes": 30,
+    "localKeywords": ["Carlos Casares", "Casares", "casarense", "casarenses", "Moctezuma", "Cadret", "Hortensia", "Ordoqui", "Bellocq", "Colonia Mauricio", "Santo Tomás"]
+  },
+  {
+    "id": "casares-multimedios",
+    "name": "Casares Multimedios",
+    "url": "https://casaresmultimedios.com/",
+    "feed": "https://casaresmultimedios.com/category/locales/feed/",
+    "trailingSlash": true,
+    "acceptance": "PENDING",
+    "minutes": 60
+  },
+  {
+    "id": "portal-el-toro",
+    "name": "Portal El Toro",
+    "url": "https://portaleltoro.com/",
+    "feed": "https://portaleltoro.com/feed/",
+    "trailingSlash": true,
+    "acceptance": "PENDING",
+    "minutes": 30,
+    "localKeywords": ["Carlos Casares", "Casares", "casarense", "casarenses", "Moctezuma", "Cadret", "Hortensia", "Ordoqui", "Bellocq", "Colonia Mauricio", "Santo Tomás"]
+  },
+  {
+    "id": "municipalidad",
+    "name": "Municipalidad de Carlos Casares",
+    "url": "https://casares.gob.ar/",
+    "feed": "https://casares.gob.ar/category/noticias/feed/",
+    "kind": "notice",
+    "trailingSlash": true,
+    "acceptance": "PENDING",
+    "minutes": 720
+  },
+  {
+    "id": "sociedad-israelita",
+    "name": "Sociedad Israelita de Carlos Casares",
+    "url": "https://si-cc.org/",
+    "feed": "https://si-cc.org/actividades/",
+    "format": "events-html",
+    "category": "Cultura",
+    "trailingSlash": true,
+    "acceptance": "PENDING",
+    "minutes": 720
+  },
+  {
+    "id": "ruta5",
+    "name": "Noticias Ruta5",
+    "url": "https://noticiasruta5.com/seccion/carlos-casares/",
+    "trailingSlash": true,
+    "acceptance": "LINK_ONLY"
+  }
+]
