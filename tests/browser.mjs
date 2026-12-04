@@ -123,36 +123,41 @@ try {
     return route.continue();
   });
   await desktop.goto(url, { waitUntil: "domcontentloaded" });
-  await desktop.getByText("Cargando la edición…").waitFor();
+  await desktop.getByText("Cargando la edición…", { exact: true }).waitFor();
   await desktop.keyboard.press("Tab");
   assert.equal(await desktop.evaluate(() => document.activeElement.textContent), "Ir a las noticias");
   releaseResponse();
-  await desktop.getByRole("button", { name: "Reintentar" }).waitFor();
+  const retry = desktop.getByRole("button", { name: "Reintentar", exact: true });
+  await retry.waitFor();
   blockEdition = false;
-  await desktop.getByRole("button", { name: "Reintentar" }).click();
+  await retry.click();
   await desktop.locator(stories).first().waitFor();
   assert.equal(await desktop.locator(stories).count(), 6);
   assert.equal(await desktop.locator("#lead h2 a").getAttribute("href"), edition.articles[0].url);
 
-  const search = desktop.getByRole("searchbox", { name: "Buscar titulares" });
-  await desktop.getByRole("button", { name: "Mostrar más noticias" }).press("Enter");
+  const search = desktop.getByRole("searchbox", { name: "Buscar titulares", exact: true });
+  const more = desktop.getByRole("button", { name: "Mostrar más noticias", exact: true });
+  const sort = desktop.locator("#sort");
+  await more.press("Enter");
   assert.equal(await desktop.locator(stories).count(), 12);
   assert.equal(await desktop.evaluate(() => document.activeElement.closest("article")?.className), "story");
   await search.fill("futbol agropecuario");
-  await desktop.getByLabel("Categoría").selectOption("Deportes");
-  await desktop.getByLabel("Medio", { exact: true }).selectOption("casares-hoy");
+  await desktop.locator("#category").selectOption("Deportes");
+  await desktop.locator("#source").selectOption("casares-hoy");
   assert.equal(await desktop.locator(stories).count(), 1);
   await search.fill("resultado que no existe");
-  await desktop.getByRole("button", { name: "Limpiar filtros" }).click();
+  await desktop.getByRole("button", { name: "Limpiar filtros", exact: true }).click();
   assert.equal(await desktop.evaluate(() => document.activeElement.id), "search");
-  await desktop.getByLabel("Orden cronológico").selectOption("oldest");
+  await sort.selectOption("oldest");
   assert.equal(await desktop.locator(`${stories} time`).first().getAttribute("datetime"), edition.articles.at(-1).published);
-  await desktop.getByRole("link", { name: "Datos" }).click();
+  const footer = desktop.getByRole("navigation", { name: "Información del proyecto", exact: true });
+  await footer.getByRole("link", { name: "Datos", exact: true }).click();
+  const exports = desktop.locator("#avanzado");
   for (const [format, extension] of Object.entries({ jsonld: "jsonld", rdf: "rdf", ttl: "ttl", nt: "nt", n3: "n3" })) {
-    await desktop.getByLabel("Formato").selectOption(format);
+    await exports.getByLabel("Formato", { exact: true }).selectOption(format);
     const [download] = await Promise.all([
       desktop.waitForEvent("download"),
-      desktop.getByRole("button", { name: "Descargar" }).click(),
+      exports.getByRole("button", { name: "Descargar", exact: true }).click(),
     ]);
     assert.equal(download.suggestedFilename(), `casares-news.${extension}`);
     await download.saveAs(resolve(downloads, download.suggestedFilename()));
@@ -167,12 +172,12 @@ try {
   }
   blockEdition = true;
   await desktop.evaluate(() => window.dispatchEvent(new Event("online")));
-  await desktop.getByText("Sin conexión · Mostrando la edición disponible").waitFor();
+  await desktop.getByText("Sin conexión · Mostrando la edición disponible", { exact: true }).waitFor();
   assert.equal(await desktop.locator(stories).count(), 6);
 
   // A concurrent publication must not shift the current page or move focus.
-  await desktop.getByLabel("Orden cronológico").selectOption("newest");
-  await desktop.getByRole("button", { name: "Mostrar más noticias" }).press("Enter");
+  await sort.selectOption("newest");
+  await more.press("Enter");
   const storyLinks = desktop.locator(`${stories} h3 a`);
   const links = () => storyLinks.evaluateAll(anchors => anchors.map(anchor => anchor.href));
   const before = await links();
@@ -185,28 +190,29 @@ try {
   nextEdition = { ...edition, articles: [newest, ...edition.articles] };
   blockEdition = false;
   await desktop.evaluate(() => window.dispatchEvent(new Event("online")));
-  const viewEdition = desktop.getByRole("button", { name: "Ver nueva edición" });
+  const viewEdition = desktop.getByRole("button", { name: "Ver nueva edición", exact: true });
   await viewEdition.waitFor();
   assert.deepEqual(await links(), before);
   assert.equal(await desktop.evaluate(() => document.activeElement.href), focused);
   await viewEdition.click();
-  assert.equal(await desktop.locator("#lead a").first().getAttribute("href"), newest.url);
+  assert.equal(await desktop.locator("#lead h2 a").getAttribute("href"), newest.url);
   assert.equal(await storyLinks.count(), 6);
   assert.deepEqual(errors, []);
 
-  const primary = desktop.getByRole("navigation", { name: "Principal" });
-  await primary.getByRole("link", { name: "Ciudad" }).click();
+  const primary = desktop.getByRole("navigation", { name: "Principal", exact: true });
+  await primary.getByRole("link", { name: "Ciudad", exact: true }).click();
   assert.equal(await desktop.locator("#news-heading").textContent(), "Ciudad");
-  await primary.getByRole("link", { name: "Cultura" }).click();
+  await primary.getByRole("link", { name: "Cultura", exact: true }).click();
   assert.ok((await desktop.locator(`${stories} .label`).allTextContents()).every(label => label === "Cultura"));
-  await primary.getByRole("link", { name: "Deportes" }).click();
+  await primary.getByRole("link", { name: "Deportes", exact: true }).click();
   assert.ok(await storyLinks.count() > 2);
-  await primary.getByRole("link", { name: "Agenda" }).click();
-  await desktop.getByLabel("Período", { exact: true }).selectOption("past");
-  await desktop.getByLabel("Período", { exact: true }).selectOption("upcoming");
+  await primary.getByRole("link", { name: "Agenda", exact: true }).click();
+  const period = desktop.locator("#agenda-period");
+  await period.selectOption("past");
+  await period.selectOption("upcoming");
   assert.equal(await desktop.locator("#agenda").isVisible(), true);
-  await primary.getByRole("link", { name: "Servicios" }).click();
-  assert.equal(await desktop.getByRole("link", { name: "Farmacias de turno" }).getAttribute("href"),
+  await primary.getByRole("link", { name: "Servicios", exact: true }).click();
+  assert.equal(await desktop.locator("#servicios").getByRole("link", { name: "Farmacias de turno", exact: true }).getAttribute("href"),
     "https://casares.gob.ar/farmacias-de-turno/");
   assert.equal(await desktop.locator("footer p").first().textContent(),
     "Creado por Andrés Milla y Lautaro Grondona.");
@@ -216,10 +222,11 @@ try {
   await mobile.goto(url);
   await mobile.locator(stories).first().waitFor();
   assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth === innerWidth), true);
-  await mobile.getByRole("button", { name: "Modo oscuro" }).click();
+  const darkMode = mobile.getByRole("button", { name: "Modo oscuro", exact: true });
+  await darkMode.click();
   await mobile.reload();
   await mobile.locator(stories).first().waitFor();
-  assert.equal(await mobile.getByRole("button", { name: "Modo oscuro" }).getAttribute("aria-pressed"), "true");
+  assert.equal(await darkMode.getAttribute("aria-pressed"), "true");
   await mobile.screenshot({ path: resolve(snapshots, "revival-mobile-dark.png"), fullPage: true });
   await mobile.addInitScript({ path: axePath });
   await mobile.setViewportSize({ width: 320, height: 640 });
@@ -231,7 +238,7 @@ try {
   const empty = await browser.newPage();
   await empty.route("**/news.json", route => route.fulfill({ json: { ...edition, articles: [] } }));
   await empty.goto(url);
-  await empty.getByText("Aún no hay noticias disponibles en esta edición.").waitFor();
+  await empty.getByText("Aún no hay noticias disponibles en esta edición.", { exact: true }).waitFor();
   assert.equal(await empty.locator("#download").isDisabled(), true);
 
   await desktop.goto(url + "legacy");
@@ -247,9 +254,9 @@ try {
     assert.ok(acquired, "live edition contains only fallback articles");
     const page = await browser.newPage();
     await page.goto(new URL("../live/", url).href);
-    await page.getByLabel("Medio", { exact: true }).selectOption(acquired.source);
-    await page.getByRole("searchbox", { name: "Buscar titulares" }).fill(acquired.title.slice(0, 120));
-    const link = page.locator(".story h3 a").filter({ hasText: acquired.title }).first();
+    await page.locator("#source").selectOption(acquired.source);
+    await page.getByRole("searchbox", { name: "Buscar titulares", exact: true }).fill(acquired.title.slice(0, 120));
+    const link = page.locator(`${stories} h3 a[href=${JSON.stringify(acquired.url)}]`);
     await link.waitFor();
     assert.equal(await link.getAttribute("href"), acquired.url);
     assert.equal(await link.textContent(), acquired.title);
