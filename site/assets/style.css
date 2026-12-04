@@ -40,6 +40,7 @@
 :root[data-theme="light"] { color-scheme: light; color-scheme: only light; }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.desk-symbols { position: absolute; width: 0; height: 0; overflow: hidden; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.5 var(--sans); }
 body::before { content: ""; display: block; height: 5px; background: linear-gradient(90deg, var(--accent) 64%, var(--gold) 64%); }
 button, input, select { font: inherit; color: inherit; }

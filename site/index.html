@@ -18,6 +18,9 @@
   <header class="container">
     <div class="utility">
       <span class="location"><span aria-hidden="true">✦</span> Carlos Casares, Buenos Aires</span>
+      <button type="button" id="desktop-search" class="desk-button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" hidden>
+        <svg class="lupa-ornamental" viewBox="0 0 40 40" aria-hidden="true"><use href="#desk-lupa"/></svg>Buscar
+      </button>
       <button type="button" id="theme" class="theme" aria-pressed="false" aria-label="Modo oscuro">
         <span id="theme-icon" aria-hidden="true">☾</span>
       </button>
@@ -61,6 +64,7 @@
       <form id="filters" class="filters" role="search" aria-label="Buscar y filtrar noticias" hidden>
         <label class="search-field"><span class="sr-only">Buscar titulares</span>
           <span aria-hidden="true">⌕</span>
+          <svg id="inline-lupa" class="lupa-ornamental" viewBox="0 0 40 40" aria-hidden="true" hidden><use href="#desk-lupa"/></svg>
           <input type="search" id="search" placeholder="Buscar titulares…" maxlength="160" enterkeyhint="search">
         </label>
         <button type="button" id="filter-toggle" class="outline" aria-expanded="false" aria-controls="filter-options">
@@ -81,12 +85,20 @@
         <a class="bento-kpi" id="agenda-shortcut" href="#agenda" data-section="agenda"><strong id="edition-events"></strong><span>En agenda</span></a>
         <p class="bento-kpi"><strong id="edition-sources"></strong><span>Fuentes</span></p>
       </div>
+      <div id="hero-frame" class="hero-frame" hidden></div>
       <div id="list" class="articles" aria-busy="true"></div>
       <div id="empty" class="empty" hidden>
         <p id="empty-message"></p>
         <button id="recover" class="outline" type="button"></button>
       </div>
       <div class="pager"><button id="more" class="outline" type="button" hidden>Mostrar más noticias <span aria-hidden="true">↓</span></button></div>
+      <section id="desktop-practical" class="practical" aria-labelledby="practical-heading" hidden>
+        <div class="mesa-head"><h2 id="practical-heading">Servicios &amp; Agenda</h2>
+          <div class="desk-actions"><a class="desk-button" href="#agenda" data-section="agenda" data-desk-route>Agenda completa</a>
+            <a class="desk-button" href="#servicios" data-section="servicios" data-desk-route>Todos los servicios</a></div>
+        </div>
+        <div id="practica-grid" class="practica-grid"></div>
+      </section>
       <noscript><p class="empty">Activá JavaScript para consultar la edición y descargar los datos.</p></noscript>
     </section>
     <section id="agenda" aria-labelledby="agenda-heading" tabindex="-1">
@@ -137,12 +149,44 @@
   </main>
   <footer class="container">
     <div><p class="credit">Creado por <a href="https://github.com/Pastorsin">Andrés Milla</a> y <a href="https://github.com/LGblissed">Lautaro Grondona</a>.</p>
-      <p class="credits-note">Índice local independiente.</p></div>
+      <p class="credits-note">Índice local independiente.</p><p id="desktop-location" hidden>Carlos Casares, Buenos Aires</p></div>
     <nav class="footer-links" aria-label="Información del proyecto">
       <a href="#fuentes">Fuentes</a>
       <a id="report-link" hidden>Reportar un error</a>
       <a href="https://pastorsin.github.io/casares-news/">Edición original</a>
     </nav>
   </footer>
+  <dialog id="search-dialog" class="modal-box" aria-label="Buscar en toda la edición">
+    <form id="dialog-search-form" class="cmd-top" role="search" aria-label="Buscar en toda la edición">
+      <svg class="lupa-ornamental" viewBox="0 0 40 40" aria-hidden="true"><use href="#desk-lupa"/></svg>
+      <label class="sr-only" for="dialog-query">Buscar titulares, actividades o servicios</label>
+      <input id="dialog-query" type="search" placeholder="Buscar titulares, actividades o servicios…" maxlength="160" autocomplete="off" autofocus>
+      <button type="button" id="close-search" class="desk-button" aria-label="Cerrar búsqueda">Esc</button>
+    </form>
+    <div id="dialog-results" class="cmd-results"></div>
+  </dialog>
+  <svg width="0" height="0" aria-hidden="true" focusable="false" class="desk-symbols">
+    <symbol id="desk-lupa" viewBox="0 0 40 40">
+      <defs><linearGradient id="desk-lupa-gradient" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="var(--accent)"/><stop offset="100%" stop-color="var(--gold)"/></linearGradient>
+        <clipPath id="desk-lupa-clip"><circle cx="17.5" cy="17.5" r="10.4"/></clipPath></defs>
+      <circle cx="17.5" cy="17.5" r="14.2" fill="none" stroke="var(--gold)" stroke-width=".65" opacity=".45"/>
+      <path d="M17.5 3.3v.01m0 28.39v.01M3.3 17.5h.01m28.39 0h.01" fill="none" stroke="var(--gold)" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="m25.6 25.6 2.5 2.5" stroke="var(--gold)" stroke-width="3.2" stroke-linecap="round"/>
+      <path d="m28 28 7.6 7.6" stroke="var(--accent)" stroke-width="4.4" stroke-linecap="round"/>
+      <path d="m28.6 27.4 6.4 6.4" stroke="var(--paper)" stroke-width=".85" stroke-linecap="round" opacity=".35"/>
+      <circle cx="17.5" cy="17.5" r="10.6" fill="var(--lupa-core)"/>
+      <g clip-path="url(#desk-lupa-clip)" fill="none" stroke="url(#desk-lupa-gradient)" stroke-width=".62">
+        <circle cx="21.05" cy="17.50" r="6.75"/><circle cx="20.70" cy="19.04" r="6.75"/>
+        <circle cx="19.71" cy="20.28" r="6.75"/><circle cx="18.29" cy="20.96" r="6.75"/>
+        <circle cx="16.71" cy="20.96" r="6.75"/><circle cx="15.29" cy="20.28" r="6.75"/>
+        <circle cx="14.30" cy="19.04" r="6.75"/><circle cx="13.95" cy="17.50" r="6.75"/>
+        <circle cx="14.30" cy="15.96" r="6.75"/><circle cx="15.29" cy="14.72" r="6.75"/>
+        <circle cx="16.71" cy="14.04" r="6.75"/><circle cx="18.29" cy="14.04" r="6.75"/>
+        <circle cx="19.71" cy="14.72" r="6.75"/><circle cx="20.70" cy="15.96" r="6.75"/>
+      </g>
+      <circle cx="17.5" cy="17.5" r="3.1" fill="var(--lupa-core)" stroke="var(--gold)" stroke-width=".9"/>
+      <circle cx="17.5" cy="17.5" r="10.6" fill="none" stroke="url(#desk-lupa-gradient)" stroke-width="1.65"/>
+    </symbol>
+  </svg>
 </body>
 </html>

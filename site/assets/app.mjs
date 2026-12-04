@@ -1,4 +1,4 @@
-import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, sectionArticles, verifyEdition } from "./model.mjs";
+import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, searchable, sectionArticles, verifyEdition } from "./model.mjs";
 import { formats, serialize } from "./semantic.mjs";
 
 const byId = id => document.getElementById(id);
@@ -7,6 +7,8 @@ const elements = Object.fromEntries([
   "source", "sort", "list", "empty", "empty-message", "recover", "more", "source-list", "format", "clear-filters",
   "download", "export-status", "avanzado", "new-edition", "update-status", "filter-toggle", "filter-label",
   "category-rail", "edition-overview", "edition-articles", "edition-sources", "edition-events", "agenda-shortcut",
+  "hero-frame", "desktop-practical", "practica-grid", "desktop-search", "inline-lupa", "desktop-location",
+  "search-dialog", "dialog-query", "dialog-results", "dialog-search-form", "close-search", "fuentes",
   "noticias", "news-heading", "agenda", "servicios", "events", "agenda-count", "agenda-empty",
   "agenda-date", "agenda-category", "agenda-period", "agenda-filters",
 ].map(id => [id, byId(id)]));
@@ -19,6 +21,10 @@ const timeFormat = new Intl.DateTimeFormat("es-AR", { timeStyle: "short", timeZo
 const labels = { noticias: "Últimas noticias", ciudad: "Ciudad", cultura: "Cultura", deportes: "Deportes" };
 const navigation = [...document.querySelectorAll(".sections [data-section]")];
 const phone = matchMedia("(max-width: 760px), (max-width: 960px) and (max-height: 480px) and (orientation: landscape)");
+const header = document.querySelector("header.container");
+const footer = document.querySelector("footer.container");
+const editionBar = header.querySelector(".edition-bar");
+const masthead = header.querySelector(".masthead");
 const coverImage = elements.cover.querySelector("img");
 const filterFields = ["search", "category", "source", "sort", "agenda-date", "agenda-category", "agenda-period"];
 let edition;
@@ -34,6 +40,15 @@ let lastSuccessfulLoad = 0;
 let filterOpen = false;
 let initialReading;
 let displayedDay;
+let desktop;
+let desktopLoad;
+let desktopLayout = false;
+let headerObserver;
+let phoneSourcesOpen = false;
+let deskSourcesOpen = true;
+let desktopServices;
+let practicalEvents;
+const expandedDesks = new Set();
 
 function node(tag, value, className) {
   const element = document.createElement(tag);
@@ -60,9 +75,10 @@ function publicationLabel(value, today, yesterday) {
 }
 
 function publicationDate(value, localDates) {
-  const element = node("time", publicationLabel(value, ...localDates));
+  const desktopLabel = desktopLayout ? desktop.desktopDate(value) : null;
+  const element = node("time", desktopLabel?.label ?? publicationLabel(value, ...localDates));
   element.dateTime = value;
-  element.title = fullDate.format(timestamp(value));
+  element.title = desktopLabel?.full ?? fullDate.format(timestamp(value));
   return element;
 }
 
@@ -75,7 +91,7 @@ function refreshPublicationLabels() {
   const dates = localDays();
   if (dates[0] === displayedDay) return;
   for (const time of document.querySelectorAll(".story-meta time")) {
-    time.textContent = publicationLabel(time.dateTime, ...dates);
+    time.textContent = desktopLayout ? desktop.desktopDate(time.dateTime).label : publicationLabel(time.dateTime, ...dates);
   }
   displayedDay = dates[0];
 }
@@ -84,6 +100,7 @@ function story(article, localDates, featured = false) {
   const section = node("p", article.kind === "notice" ? "Comunicado oficial" : article.category, "label");
   section.dataset.topic = section.textContent;
   const heading = node(featured && !phone.matches ? "h2" : "h3");
+  if (featured && desktopLayout) heading.tabIndex = -1;
   heading.append(anchor(article.title, article.url));
   const publisher = sources.get(article.source);
   const meta = node("p", null, "byline story-meta");
@@ -111,7 +128,7 @@ function updateFilterControls() {
   const count = [elements.category.value, elements.source.value, elements.sort.value === "oldest"].filter(Boolean).length;
   elements["filter-label"].textContent = count ? `Filtros (${count})` : "Filtros";
   elements["filter-toggle"].setAttribute("aria-expanded", String(filterOpen));
-  elements["clear-filters"].hidden = !phone.matches || !(count || elements.search.value.trim());
+  elements["clear-filters"].hidden = (!phone.matches && !desktopLayout) || !(count || elements.search.value.trim());
   const rail = elements["category-rail"];
   for (const chip of rail.children) {
     const active = chip.value === elements.category.value;
@@ -124,11 +141,70 @@ function updateFilterControls() {
   }
 }
 
-function arrangeMobile() {
+function loadDesktop() {
+  if (desktopLoad) return desktopLoad;
+  const stylesheet = node("link");
+  stylesheet.rel = "stylesheet";
+  stylesheet.href = new URL("./desktop.css", import.meta.url);
+  stylesheet.media = "(width > 960px), (width > 760px) and (height > 480px), (width > 760px) and (orientation: portrait)";
+  const css = new Promise((resolve, reject) => {
+    stylesheet.addEventListener("load", resolve, { once: true });
+    stylesheet.addEventListener("error", reject, { once: true });
+  });
+  document.head.append(stylesheet);
+  desktopLoad = Promise.all([import("./desktop.mjs"), css]).then(([module]) => module).catch(() => {
+    stylesheet.remove();
+    desktopLoad = undefined;
+    return null;
+  });
+  return desktopLoad;
+}
+
+function arrangeDesktop(enabled) {
+  if (desktopLayout === enabled) return;
+  desktopLayout = enabled;
+  document.documentElement.classList.toggle("desktop-layout", enabled);
+  for (const id of ["desktop-search", "inline-lupa", "desktop-location"]) elements[id].hidden = !enabled;
+  if (enabled) {
+    phoneSourcesOpen = elements.fuentes.open;
+    footer.append(elements.fuentes, elements.avanzado);
+    elements.fuentes.open = deskSourcesOpen;
+    elements.filters.prepend(elements["category-rail"]);
+    masthead.append(elements["edition-date"]);
+    for (const card of elements.servicios.querySelectorAll(".service-list .story")) {
+      card.prepend(desktop.serviceIcon(card.querySelector(".label").textContent));
+    }
+    if (typeof ResizeObserver === "function") {
+      headerObserver ??= new ResizeObserver(() => {
+        document.documentElement.style.setProperty("--desk-header-offset", `${Math.ceil(header.getBoundingClientRect().height) + 8}px`);
+      });
+      headerObserver.observe(header);
+    }
+  } else {
+    deskSourcesOpen = elements.fuentes.open;
+    elements.servicios.parentElement.append(elements.fuentes, elements.avanzado);
+    elements.fuentes.open = phoneSourcesOpen;
+    elements.filters.after(elements["category-rail"]);
+    editionBar.prepend(elements["edition-date"]);
+    for (const icon of elements.servicios.querySelectorAll(".service-list .service-ico")) icon.remove();
+    if (labels[currentSection]) elements["news-heading"].textContent = labels[currentSection];
+    elements["search-dialog"].close();
+    headerObserver?.disconnect();
+  }
+}
+
+async function arrangeMobile() {
+  if (!phone.matches && !desktop) desktop = await loadDesktop();
+  arrangeDesktop(!phone.matches && !!desktop);
   if (phone.matches) elements["edition-overview"].after(elements.cover);
+  else if (desktopLayout) elements["hero-frame"].append(elements.cover);
   else elements.noticias.before(elements.cover);
   coverImage.loading = phone.matches ? "eager" : "lazy";
-  if (edition) renderArticles();
+  if (edition) {
+    updateMetadata(false);
+    renderArticles();
+    renderAgenda();
+  }
   else updateFilterControls();
 }
 
@@ -137,8 +213,9 @@ function titleLink(card) {
 }
 
 function readingPosition() {
-  if (!phone.matches || elements.list.getBoundingClientRect().top >= 0 || elements.noticias.hidden) return null;
-  const story = [...elements.list.children].find(card => card.getBoundingClientRect().bottom > 0);
+  if ((!phone.matches && !desktopLayout) || elements.noticias.hidden || elements.list.getBoundingClientRect().top >= 0) return null;
+  const limit = desktopLayout ? header.getBoundingClientRect().bottom : 0;
+  const story = [...elements.list.querySelectorAll(".story")].find(card => card.getBoundingClientRect().bottom > limit);
   if (!story) return null;
   return { href: titleLink(story).href, top: story.getBoundingClientRect().top };
 }
@@ -147,11 +224,22 @@ function storyList() {
   return elements.cover.hidden ? exportArticles : exportArticles.slice(1);
 }
 
-function updateUpcomingCount() {
-  if (!edition || elements["edition-overview"].hidden) return;
+function upcomingEvents() {
   const now = Date.now();
-  const upcoming = agendaEvents(edition.events ?? [], dayFormat.format(now), { now });
-  elements["edition-events"].textContent = upcoming.length;
+  return agendaEvents(edition?.events ?? [], dayFormat.format(now), { now });
+}
+
+function updateUpcomingCount() {
+  if (!edition) return;
+  if (!elements["edition-overview"].hidden) elements["edition-events"].textContent = upcomingEvents().length;
+  if (elements["desktop-practical"].hidden) return;
+  const events = upcomingEvents();
+  const key = JSON.stringify(events);
+  if (practicalEvents !== key) {
+    desktopServices ??= desktop.serviceEntries(elements.servicios.querySelector(".service-list"));
+    desktop.renderPractical(elements["practica-grid"], desktopServices, events);
+    practicalEvents = key;
+  }
 }
 
 function renderArticles(anchorUrl) {
@@ -167,7 +255,13 @@ function renderArticles(anchorUrl) {
   exportArticles = filterArticles(edition.articles, sources, filters);
   const [featured] = exportArticles;
   const showCover = !!featured && !filtered && currentSection === "noticias";
+  const desks = desktopLayout && showCover;
   elements.cover.hidden = !showCover;
+  elements["hero-frame"].hidden = !desks;
+  elements["desktop-practical"].hidden = !(desktopLayout && currentSection === "noticias" && !filtered);
+  elements.noticias.classList.toggle("desk-home", desks);
+  elements.list.classList.toggle("mesas-home", desks);
+  elements.list.classList.toggle("results-grid", desktopLayout && !desks);
   elements["edition-overview"].hidden = !showCover || !phone.matches;
   if (showCover) {
     if (!coverImage.hasAttribute("src")) coverImage.src = coverImage.dataset.src;
@@ -183,19 +277,22 @@ function renderArticles(anchorUrl) {
   const dates = localDays();
   displayedDay = dates[0];
   elements.lead.replaceChildren(...(showCover ? story(featured, dates, true) : []));
+  updateUpcomingCount();
   const collection = storyList();
   if (anchorUrl) {
     visibleCount = Math.max(visibleCount, collection.findIndex(article => article.url === anchorUrl) + 1);
   }
   const page = pageArticles(collection, visibleCount);
-  elements.list.replaceChildren(...page.articles.map(article => storyCard(article, dates)));
+  const cardFor = article => storyCard(article, dates);
+  elements.list.replaceChildren(...(desks ? desktop.renderMesas(exportArticles, cardFor, expandedDesks, anchorUrl) : page.articles.map(cardFor)));
   elements.list.setAttribute("aria-busy", "false");
-  elements.more.hidden = !page.hasMore;
+  elements.more.hidden = desks || !page.hasMore;
   elements.download.disabled = !exportArticles.length;
   elements["export-status"].textContent = "";
   const count = exportArticles.length;
-  const showCount = searching || (phone.matches && !showCover);
+  const showCount = searching || (phone.matches && !showCover) || (desktopLayout && !desks);
   elements["result-count"].textContent = showCount ? (count === 1 ? "1 noticia" : `${count} noticias`) : "";
+  if (desktopLayout) elements["news-heading"].textContent = filtered && currentSection === "noticias" ? "Resultados" : labels[currentSection] ?? "Últimas noticias";
   updateFilterControls();
   elements.empty.hidden = !!count;
   if (!count) {
@@ -218,6 +315,14 @@ function renderAgenda() {
   const statuses = { cancelled: "Cancelada", rescheduled: "Reprogramada", postponed: "Postergada" };
   elements.events.replaceChildren(...events.map(event => {
     const card = node("article", null, "story event-card");
+    if (desktopLayout) {
+      const date = desktop.desktopDate(event.day);
+      const badge = node("time", "", "date-badge");
+      badge.dateTime = event.start;
+      badge.title = desktop.desktopDate(event.start).full;
+      badge.append(node("span", date.month), node("strong", date.day));
+      card.append(badge);
+    }
     const heading = node("h3");
     heading.append(anchor(event.title, event.url));
     const date = node("time", shortDate.format(timestamp(event.start)));
@@ -246,6 +351,7 @@ function renderAgenda() {
 function sectionHeading() {
   if (currentSection === "agenda") return byId("agenda-heading");
   if (currentSection === "servicios") return byId("services-heading");
+  if (desktopLayout && currentSection === "noticias" && !elements.cover.hidden) return elements.lead.querySelector("h2");
   return elements["news-heading"];
 }
 
@@ -290,6 +396,7 @@ function selectSection(section, saved) {
 
 function captureReading() {
   return { section: currentSection, scroll: window.scrollY, count: visibleCount, filterOpen,
+    ...(desktopLayout && { desks: [...expandedDesks] }),
     values: Object.fromEntries(filterFields.map(id => [id, elements[id].value])) };
 }
 
@@ -302,6 +409,10 @@ function restoreFilters(saved) {
   }
   visibleCount = saved.count;
   filterOpen = saved.filterOpen;
+  if (desktopLayout && Array.isArray(saved.desks)) {
+    expandedDesks.clear();
+    saved.desks.forEach(id => expandedDesks.add(id));
+  }
 }
 
 function resetNewsFilters() {
@@ -327,7 +438,7 @@ function useHash(saved) {
   }
 }
 
-for (const link of [...navigation, elements["agenda-shortcut"]]) {
+for (const link of [...navigation, elements["agenda-shortcut"], ...document.querySelectorAll("[data-desk-route]")]) {
   link.addEventListener("click", event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
@@ -346,7 +457,7 @@ for (const link of [...navigation, elements["agenda-shortcut"]]) {
     else (Object.hasOwn(labels, currentSection) ? elements.noticias : byId(currentSection)).scrollIntoView();
   });
 }
-arrangeMobile();
+await arrangeMobile();
 if (typeof phone.addEventListener === "function") phone.addEventListener("change", arrangeMobile);
 else phone.addListener?.(arrangeMobile);
 selectSection("noticias");
@@ -373,7 +484,9 @@ function updateMetadata(updateSources = true) {
   const date = acquired ? edition.deployment?.publishedAt : edition.seedDate;
   elements["edition-date"].hidden = !date;
   if (date) {
-    elements["edition-date"].textContent = `Edición del ${fullDate.format(timestamp(date))}`;
+    const format = desktopLayout ? desktop.desktopDate(date) : null;
+    elements["edition-date"].textContent = format ? `Edición · ${format.label.split(" · ")[0]}` : `Edición del ${fullDate.format(timestamp(date))}`;
+    elements["edition-date"].title = format?.full ?? "";
     elements["edition-date"].dateTime = date;
   }
   if (!acquired) {
@@ -418,6 +531,7 @@ function applyEdition(candidate, anchorUrl) {
   if (saved) restoreFilters(saved);
   renderArticles(anchorUrl);
   renderAgenda();
+  if (elements["search-dialog"].open) renderDialogSearch();
   if (saved) window.scrollTo(0, saved.scroll);
 }
 
@@ -482,7 +596,7 @@ elements["new-edition"].addEventListener("click", () => {
   if (!position) visibleCount = PAGE_SIZE;
   applyEdition(pendingEdition, position?.href);
   if (position) {
-    const card = [elements.lead, ...elements.list.children].find(story => titleLink(story)?.href === position.href);
+    const card = [elements.lead, ...elements.list.querySelectorAll(".story")].find(story => titleLink(story)?.href === position.href);
     if (card) {
       window.scrollBy(0, card.getBoundingClientRect().top - position.top);
       titleLink(card).focus({ preventScroll: true });
@@ -515,7 +629,7 @@ elements["filter-toggle"].addEventListener("click", () => {
 elements["clear-filters"].addEventListener("click", () => {
   resetNewsFilters();
   renderArticles();
-  elements["filter-toggle"].focus({ preventScroll: true });
+  (desktopLayout ? elements.search : elements["filter-toggle"]).focus({ preventScroll: true });
 });
 elements.recover.addEventListener("click", () => {
   if (!edition || !edition.articles.length) {
@@ -539,6 +653,80 @@ elements.more.addEventListener("click", () => {
   elements.more.hidden = list.length <= visibleCount;
   elements.list.children[offset]?.querySelector("a").focus();
 });
+
+function globalHeadlines(query) {
+  return filterArticles(edition?.articles ?? [], sources, { query, section: "noticias", order: "newest" });
+}
+
+function renderDialogSearch() {
+  const query = elements["dialog-query"].value.trim();
+  const result = elements["dialog-results"];
+  if (!query) {
+    result.replaceChildren(node("p", "Escribí para buscar en toda la edición."));
+    return;
+  }
+  const words = searchable(query).split(/\s+/u);
+  const matches = value => {
+    const normalized = searchable(value);
+    return words.every(word => normalized.includes(word));
+  };
+  desktopServices ??= desktop.serviceEntries(elements.servicios.querySelector(".service-list"));
+  const groups = [
+    ["Titulares", globalHeadlines(query).map(article => [article.title, article.url, sources.get(article.source).name])],
+    ["Agenda", (edition?.events ?? []).filter(event => matches([event.title, event.category, event.place].filter(Boolean).join(" ")))
+      .map(event => [event.title, event.url, desktop.desktopDate(event.start).label])],
+    ["Servicios", desktopServices.filter(service => matches(`${service.title} ${service.category}`))
+      .map(service => [service.title, service.href, service.category])],
+  ];
+  const sections = groups.filter(([, items]) => items.length).map(([title, items]) => {
+    const section = node("section", null, "cmd-group");
+    const heading = node("h3", `${title} · ${items.length}`);
+    const links = items.map(([text, href, context]) => {
+      const link = anchor("", href, "cmd-item");
+      link.append(node("span", text), node("small", context));
+      return link;
+    });
+    section.append(heading, ...links);
+    return section;
+  });
+  result.replaceChildren(...(sections.length ? sections : [node("p", "No encontramos coincidencias.")]));
+}
+
+function openDialogSearch() {
+  if (!desktopLayout) return;
+  const dialog = elements["search-dialog"];
+  if (!dialog.open) {
+    elements["dialog-query"].value = elements.search.value;
+    renderDialogSearch();
+    dialog.showModal();
+  }
+  elements["dialog-query"].focus();
+}
+
+elements["desktop-search"].addEventListener("click", openDialogSearch);
+elements["close-search"].addEventListener("click", () => elements["search-dialog"].close());
+elements["dialog-query"].addEventListener("input", renderDialogSearch);
+elements["dialog-search-form"].addEventListener("submit", event => {
+  event.preventDefault();
+  const query = elements["dialog-query"].value.trim();
+  if (!query || !edition) return;
+  if (!globalHeadlines(query).length) {
+    elements["dialog-results"].querySelector("a")?.focus();
+    return;
+  }
+  elements["search-dialog"].close();
+  if (currentSection !== "noticias") navigation[0].click();
+  resetNewsFilters();
+  elements.search.value = query;
+  renderArticles();
+  elements.search.focus();
+});
+document.addEventListener("keydown", event => {
+  if (!desktopLayout || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return;
+  event.preventDefault();
+  openDialogSearch();
+});
+
 elements.download.addEventListener("click", () => {
   const format = elements.format.value;
   const { mime, extension } = formats[format];

@@ -1,0 +1,59 @@
+# Registro de incidencias · Mesas Temáticas
+
+Fecha de la revisión: 2026-12-04. Base `e4236ae6d409b6a7ff5deacd8822b902de23ce0b`. La revisión local aplica Mesas Temáticas sobre esa base. Los comandos se ejecutan desde `revival-2026`, salvo indicación distinta.
+
+## CN-DESK-01 · Bloqueado · Severidad media · Lectura remota de la revisión
+
+- Comando: `curl.exe -fsS --connect-timeout 4 'https://api.github.com/repos/LGblissed/casares-news-revival/commits/main'`.
+- Esperado: obtener el SHA vigente desde GitHub antes de preparar la publicación.
+- Observado: `curl: (7) Failed to connect to api.github.com:443 over proxy 127.0.0.1 after 0 ms: Could not connect to server`.
+- Causa: la conexión HTTPS a GitHub está bloqueada por el proxy del entorno. Se cotejaron el SHA del checkout y el recibo de la última publicación de la terminal personal. Ambos identifican `e4236ae`. En terminal personal, `gh api repos/LGblissed/casares-news-revival/git/ref/heads/main --jq .object.sha` permite verificar avances. `scripts/Activate-Production.ps1` comprueba la ascendencia y los archivos afectados al clonar `main`.
+- Evidencia: [CI de la base](https://github.com/LGblissed/casares-news-revival/actions/runs/47366669172) · [LIVE de la base](https://github.com/LGblissed/casares-news-revival/actions/runs/47366878573).
+
+## CN-DESK-02 · Bloqueado · Severidad alta para el cierre · Chromium, capturas, axe y RDFLib
+
+- Entorno: Windows, Windows PowerShell, Node 24.14.0, Python 3.14.3, Chrome 158.0.8127.91. La edición de respaldo contiene 17 noticias. `tests/browser.mjs` cubre ambas paletas, escritorio, perfiles móviles, teclado y descargas. `tests/rdf_roundtrip.py:9` importa RDFLib.
+- Comandos: `python scripts/readiness.py --offline --browser-channel chrome`, `python tests/rdf_roundtrip.py` y el arranque directo siguiente.
+
+```powershell
+$chrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+$profile = Join-Path (Get-Location) '.preview/desktop-chrome-check'
+& $chrome --headless --no-first-run "--user-data-dir=$profile" --dump-dom 'about:blank'
+```
+
+- Esperado: Chrome inicia, Playwright prueba ambos diseños, axe registra las incidencias y RDFLib vuelve a abrir los cinco formatos.
+- Observado: `ModuleNotFoundError: No module named 'rdflib'`. El verificador marcó navegador, RDF y descargas como bloqueados. `npm.cmd cache ls playwright` y `python -m pip cache list rdflib` no encontraron los paquetes locales.
+
+```text
+[ERROR:third_party\crashpad\crashpad\util\win\registration_protocol_win.cc:108] CreateFile: Access is denied. (0x5)
+[FATAL:mojo\public\cpp\platform\platform_channel.cc:112] Check failed: . : Access is denied. (0x5)
+[ERROR:third_party\crashpad\crashpad\client\crashpad_client_win.cc:145] crash server failed to launch, self-terminating
+```
+
+- Causa: el arranque directo falla al acceder a los canales de procesos en el sandbox. El sondeo alternativo en Chromium embebido 150.0.7871.287 obtuvo geometría, colores y resultados de interacción DOM. DevTools devolvió `Timed out: Runtime.evaluate` y `Timed out: Page.enable`. Las capturas del origen de navegador en OBS quedaron negras, también con aceleración de navegador desactivada en el perfil temporal. Se descartaron esas imágenes. Las capturas comparativas, el tacto Playwright, zoom y lector de pantalla requieren navegador personal o el CI.
+- Evidencia: `.preview/readiness/20261204T155630513680Z/report.json` y `load-rdflib.log`. Para repetir la suite y obtener descargas y capturas, seguir [EXPERIENCIA.md](EXPERIENCIA.md). Para capturar fallos, el CI conserva `browser-evidence`. El ensayo comparativo puede utilizar `CASARES_BASELINE_SITE` con los archivos del commit base.
+- Riesgo restante: falta comprobar en la revisión final el recorrido completo de Playwright, los contrastes de axe, la comparación de imágenes y la lectura de las cinco descargas con RDFLib.
+
+## CN-DESK-03 · Resuelto · Severidad baja · Ejecución de pruebas JavaScript
+
+- Comando inicial: `node --test tests/site.test.mjs`. Resultado: `Error: spawn EPERM`, `errno: -4048`, `code: 'EPERM'`, `syscall: 'spawn'`, `ChildProcess.spawn (node:internal/child_process:421:11)`.
+- Causa: Node intenta iniciar un subproceso en el modo `--test`. `node tests/site.test.mjs` ejecutó el mismo archivo en el proceso actual y aprobó 12 pruebas. Este es también el comando existente de CI.
+
+## CN-DESK-04 · Resuelto · Severidad baja · Aserciones del sondeo de escritorio
+
+- Perfiles: 1366 × 768 en claro y oscuro; fixture de respaldo con 0 y 17 noticias. Diagnóstico del navegador embebido `desktop-flow.mjs`.
+- Resultado inicial: `cover fits` falló en la edición vacía porque la portada correcta estaba oculta. `combined filter fits` comparaba el texto con `Casares Hoy` y el registro oficial de la fuente dice `CasaresHoy`.
+- Corrección: el caso de cero noticias exige portada oculta y la comprobación del filtro utiliza el nombre exacto de la fuente de la edición. La repetición aprobó las 246 comprobaciones en las 12 combinaciones de tamaño de edición y tema.
+
+## CN-DESK-05 · Resuelto con transporte local de prueba · Severidad media · Preparación incremental
+
+- Reproducción: `git clone --bare --single-branch --branch main $reference $bare` con el checkout local limpio de `e4236ae` en `$reference` y un destino nuevo en `.preview`.
+- Esperado: crear una copia de prueba para ensayar `scripts/Activate-Production.ps1 -PrepareOnly`.
+- Observado: `sh.exe: *** fatal error - couldn't create signal pipe, Win32 error 5` y `fatal: Could not read from remote repository.` El clon de transporte dispara el intérprete de Git for Windows y el sandbox bloquea su canal. Un primer doble de clonación también devolvió `Cannot bind argument to parameter 'LiteralPath' because it is null`; se corrigió el alcance de la ruta en el doble.
+- Verificación: se ejecuta el publicador con acceso simulado a la identidad y una copia del árbol limpio con su historial Git. Las etapas de ascendencia, selección, auditoría, staging y commit usan Git real. El control `git diff --check` exige `-c core.whitespace=cr-at-eol` para conservar el CRLF que ya trae `tests/site.test.mjs`. La prueba verifica reanudación con el candidato como `main` local. El acceso autenticado y la publicación remota corresponden al entorno personal.
+
+## CN-DESK-06 · Resuelto · Severidad baja · Verificador local de archivos de entrega
+
+- Comando y entrada: `python .preview/verify-desktop-archives.py $root $baseline $checkout $package $proof $baseSha $candidateSha` con los ZIP creados por la auditoría. Entorno Windows y Python 3.14.3.
+- Resultado inicial: `JSONDecodeError: Expecting value: line 1 column 1 (char 0)` al leer el recibo UTF-16 de Windows PowerShell, conteo incorrecto al elegir el paquete anterior de un directorio temporal y `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe1` al leer la salida del lanzador.
+- Corrección y verificación: se pasó el SHA como parámetro, se seleccionó el paquete de la ejecución actual y se extrajo la URL ASCII de la salida en bytes. Se verificaron CRC, 56 archivos de código contra el checkout y la igualdad entre el ZIP de código y la copia dentro de la demo. El lanzador de la demo extraída sirvió los archivos verificados por HTTP en `127.0.0.1`.

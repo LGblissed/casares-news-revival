@@ -3,10 +3,39 @@ import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, publicationTime, readingKey, sectionArticles, verifyEdition } from "../site/assets/model.mjs";
 import { formats, serialize } from "../site/assets/semantic.mjs";
+import { desktopDate, partitionEdition } from "../site/assets/desktop.mjs";
 
 const edition = JSON.parse(readFileSync(new URL("../dist/news.json", import.meta.url), "utf8"));
 const sources = verifyEdition(edition);
 const defaults = { query: "", category: "", source: "", order: "newest" };
+
+test("desktop desks account for every record, with chronological order inside each desk", () => {
+  const cases = [0, 1, 2, 4, 5, 6, 17, 150].map(size => Array.from({ length: size }, (_, index) => ({
+    id: String(index), url: `https://example.test/${index}`,
+    category: ["Educación", "General", "Deportes", "Comunidad", "Cultura", "Salud", "Campo", "Municipio", "Futura"][index % 9],
+  })));
+  for (const items of [...cases, edition.articles, cases.at(-1).map(item => ({ ...item, category: "Futura" }))]) {
+    const { lead, central, desks } = partitionEdition(items);
+    assert.equal(lead, items[0]);
+    assert.deepEqual(central, items.slice(1, 5));
+    const presented = [...(lead ? [lead] : []), ...central, ...desks.flatMap(desk => desk.articles)];
+    assert.equal(presented.length, items.length);
+    assert.deepEqual(new Set(presented.map(item => `${item.id} ${item.url}`)), new Set(items.map(item => `${item.id} ${item.url}`)));
+    for (const { id, articles } of desks) {
+      assert.deepEqual(articles, items.filter(item => articles.includes(item)));
+      if (articles.some(item => ["General", "Futura"].includes(item.category))) assert.equal(id, "city");
+    }
+  }
+});
+
+test("desktop dates distinguish local midnight, a different year and dates without a time", () => {
+  const now = Date.parse("2027-01-01T03:00:00Z");
+  assert.equal(desktopDate("2027-01-01T02:50:00Z", now).label, "31 dic 2026 · 23:50");
+  assert.equal(desktopDate("2027-01-01T03:00:00Z", now).label, "1 ene · 00:00");
+  assert.equal(desktopDate("2027-01-01", now).label, "1 ene");
+  assert.equal(desktopDate("2024-02-29", now).label, "29 feb 2024");
+  assert.match(desktopDate("2027-01-01T02:50:00Z", now).full, /31 de diciembre de 2026 · 23:50 h/);
+});
 
 test("the built site uses the single local Casares cover", () => {
   const assets = new URL("../dist/assets/", import.meta.url);

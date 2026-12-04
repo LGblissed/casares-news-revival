@@ -23,6 +23,7 @@ const files = new Map([
   ["", "dist/index.html"], ["index.html", "dist/index.html"], ["news.json", "dist/news.json"],
   ["assets/style.css", "dist/assets/style.css"], ["assets/theme.js", "dist/assets/theme.js"],
   ["assets/app.mjs", "dist/assets/app.mjs"], ["assets/model.mjs", "dist/assets/model.mjs"],
+  ["assets/desktop.mjs", "dist/assets/desktop.mjs"], ["assets/desktop.css", "dist/assets/desktop.css"],
   ["assets/semantic.mjs", "dist/assets/semantic.mjs"], ["assets/cover-casares.webp", "dist/assets/cover-casares.webp"],
   ["assets/favicon.ico", "dist/assets/favicon.ico"], ["legacy", "tests/fixtures/historical.html"],
 ]);
@@ -187,7 +188,9 @@ async function measurePage(label, options) {
   assert.deepEqual(problems, []);
   assert.ok(requests.every(request => request.startsWith(url)), "unexpected third-party request");
   assert.deepEqual(requests.filter(value => /\.(?:jpg|webp)$/.test(value)), [artwork.url]);
-  assert.ok(metrics.encodedBodyBytes > 0 && metrics.encodedBodyBytes <= 300 * 1024, "edition payload exceeds 300 KiB");
+  const limit = (options.isMobile ? 300 : 336) * 1024;
+  assert.ok(metrics.encodedBodyBytes > 0 && metrics.encodedBodyBytes <= limit,
+    `${label} edition payload ${metrics.encodedBodyBytes} exceeds ${limit} bytes`);
   return violations;
 }
 
@@ -225,7 +228,7 @@ async function verifyResponsiveMatrix(variant = "demo") {
       await checkProfile("matrix", { viewport: { width, height }, colorScheme, isMobile: phone, hasTouch: phone },
         async (page, metrics) => {
           const diagnostic = viewportDiagnostic("Responsive matrix", metrics);
-          await assertTheme(page, colorScheme === "dark", true, diagnostic);
+          await assertTheme(page, colorScheme === "dark", true, diagnostic, variant === "baseline");
           assert.ok(metrics.viewport.scrollWidth <= metrics.viewport.width, `Horizontal document overflow. ${diagnostic}`);
           if (phone) assertFirstScreen("Responsive matrix", metrics, width === 390 && height === 844 ? 2 : 1);
           if (width !== 320) return;
@@ -263,6 +266,9 @@ async function verifyResponsiveMatrix(variant = "demo") {
 
 async function editionCoverage(page) {
   const links = page.locator(`${featured}, ${stories} h3 a`);
+  for (const summary of await page.locator(".mesa-expansion > summary").all()) {
+    if (!await summary.evaluate(node => node.parentElement.open)) await summary.click();
+  }
   const more = page.getByRole("button", { name: "Mostrar más noticias", exact: true });
   while (await more.isVisible()) {
     const previous = await links.count();
@@ -308,6 +314,11 @@ async function verifyCoverageAndCapture() {
   for (const colorScheme of ["light", "dark"]) {
     const settings = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme };
     const candidate = await loadComparablePage("demo", settings);
+    const beforeInteraction = async page => {
+      await page.locator("#cover img").evaluate(image => image.decode());
+      return page.screenshot();
+    };
+    const candidateIntro = await beforeInteraction(candidate);
     metrics[`mobile-${colorScheme}-candidate`] = await firstScreen(candidate);
     await captureMobileSurfaces(candidate, `mobile-${colorScheme}-candidate`);
     await candidate.goto(url);
@@ -317,27 +328,43 @@ async function verifyCoverageAndCapture() {
 
     if (!baselineRoot) continue;
     const baseline = await loadComparablePage("baseline", settings);
+    const baselineIntro = await beforeInteraction(baseline);
     metrics[`mobile-${colorScheme}-baseline`] = await firstScreen(baseline);
     await captureMobileSurfaces(baseline, `mobile-${colorScheme}-baseline`);
     await baseline.goto(new URL("../baseline/", url).href);
     await baseline.locator(stories).first().waitFor();
     const oldCoverage = await editionCoverage(baseline);
     assert.deepEqual(oldCoverage.map(item => item.href), expected.map(item => item.href));
+    assert.ok(baselineIntro.equals(candidateIntro), `mobile introduction pixels differ at 390×844 in ${colorScheme}`);
     await baseline.close();
   }
   if (baselineRoot) {
+    for (const [width, height] of [[320, 568], [360, 640], [375, 667], [412, 732], [430, 932], [844, 390]]) {
+      for (const colorScheme of ["light", "dark"]) {
+        const settings = { viewport: { width, height }, isMobile: true, hasTouch: true, colorScheme };
+        const capture = async path => {
+          const page = await loadComparablePage(path, settings);
+          await page.locator("#cover img").evaluate(image => image.decode());
+          const metrics = await firstScreen(page);
+          const image = await page.screenshot({ path: resolve(snapshots, `mobile-${width}x${height}-${colorScheme}-${path}.png`) });
+          await page.close();
+          return { image, metrics };
+        };
+        const previous = await capture("baseline");
+        const candidate = await capture("demo");
+        assert.ok(previous.image.equals(candidate.image), viewportDiagnostic("Mobile pixels differ", candidate.metrics));
+      }
+    }
     for (const colorScheme of ["light", "dark"]) {
       const settings = { viewport: { width: 1366, height: 900 }, colorScheme };
       const capture = async path => {
         const page = await loadComparablePage(path, settings);
         await page.locator("#cover img").evaluate(image => image.decode());
-        const result = await page.screenshot({ path: resolve(snapshots, `desktop-${colorScheme}-${path}.png`), fullPage: true });
+        await page.screenshot({ path: resolve(snapshots, `desktop-${colorScheme}-${path}.png`), fullPage: true });
         await page.close();
-        return result;
       };
-      const previous = await capture("baseline");
-      const candidate = await capture("demo");
-      assert.ok(previous.equals(candidate), `desktop pixels differ in ${colorScheme}`);
+      await capture("baseline");
+      await capture("demo");
     }
   }
   await writeFile(resolve(snapshots, "comparison.json"), JSON.stringify({ articleCount: expected.length, metrics }, null, 2));
@@ -373,26 +400,30 @@ async function measureSlowConnection() {
   }, null, 2));
 }
 
-async function assertTheme(page, dark, withCards = true, diagnostic) {
+async function assertTheme(page, dark, withCards = true, diagnostic, baseline = false) {
   const button = page.getByRole("button", { name: "Modo oscuro", exact: true });
   const colors = await page.evaluate(selector => {
     const body = getComputedStyle(document.body);
-    const card = document.querySelector(selector);
+    const desktop = document.documentElement.classList.contains("desktop-layout");
+    const card = document.querySelector(desktop ? ".wire-card + .wire-card" : selector);
     const styles = card ? getComputedStyle(card) : null;
     return {
       mobile: getComputedStyle(document.querySelector(".sections")).position === "fixed",
       background: body.backgroundColor,
       text: body.color,
-      card: styles && { background: styles.backgroundColor, text: styles.color, border: styles.borderBottomColor },
+      card: styles && { background: styles.backgroundColor, text: styles.color,
+        border: desktop ? styles.borderLeftColor : styles.borderBottomColor },
     };
   }, stories);
   const palettes = {
     mobileLight: { background: "rgb(251, 248, 239)", text: "rgb(31, 36, 25)", border: "rgb(223, 213, 186)" },
     mobileDark: { background: "rgb(19, 22, 16)", text: "rgb(243, 239, 223)", border: "rgb(49, 56, 39)" },
-    desktopLight: { background: "rgb(255, 255, 255)", text: "rgb(21, 28, 25)", border: "rgb(223, 227, 223)" },
-    desktopDark: { background: "rgb(17, 28, 25)", text: "rgb(238, 244, 238)", border: "rgb(58, 77, 68)" },
+    desktopLight: { background: "rgb(249, 248, 243)", text: "rgb(22, 30, 25)", border: "rgb(216, 222, 213)" },
+    desktopDark: { background: "rgb(16, 20, 17)", text: "rgb(238, 243, 239)", border: "rgb(39, 52, 44)" },
+    baselineLight: { background: "rgb(255, 255, 255)", text: "rgb(21, 28, 25)", border: "rgb(223, 227, 223)" },
+    baselineDark: { background: "rgb(17, 28, 25)", text: "rgb(238, 244, 238)", border: "rgb(58, 77, 68)" },
   };
-  const palette = palettes[`${colors.mobile ? "mobile" : "desktop"}${dark ? "Dark" : "Light"}`];
+  const palette = palettes[`${colors.mobile ? "mobile" : baseline ? "baseline" : "desktop"}${dark ? "Dark" : "Light"}`];
   assert.equal(await button.getAttribute("aria-pressed"), String(dark), diagnostic);
   assert.equal(colors.background, palette.background, diagnostic);
   assert.equal(colors.text, palette.text, diagnostic);
@@ -594,6 +625,101 @@ async function verifyMobileFeatureEdges() {
   await city.close();
 }
 
+async function verifyDesktopMesas() {
+  const rows = [];
+  const failures = [];
+  const report = resolve(snapshots, "desktop-matrix.json");
+  const profiles = [[768, 1024], [1024, 768], [1280, 720], [1366, 768], [1440, 900], [1920, 1080], [2560, 1440]];
+  for (const [width, height] of profiles) {
+    for (const colorScheme of ["light", "dark"]) {
+      const page = await loadComparablePage("demo", { viewport: { width, height }, colorScheme });
+      const label = `desktop-${width}x${height}-${colorScheme}`;
+      const capture = async name => page.screenshot({ path: resolve(snapshots, `${label}-${name}.png`) });
+      const row = { label };
+      rows.push(row);
+      try {
+        await page.locator("#cover img").evaluate(image => image.decode());
+        row.metrics = await firstScreen(page);
+        row.layout = await page.evaluate(() => {
+          const box = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+          return { section: location.hash || "noticias", heroFrame: box("#hero-frame"), hero: box("#cover"),
+            header: box("header.container"), central: box(".wire-grid"), mesas: box("#list"),
+            columns: getComputedStyle(document.querySelector(".wire-grid")).gridTemplateColumns.split(" ").length };
+        });
+        await capture("portada");
+        const diagnostic = `${viewportDiagnostic(label, row.metrics)} ${JSON.stringify(row.layout)}`;
+        assert.equal(row.metrics.viewport.scrollWidth, width, diagnostic);
+        assert.ok(row.layout.hero.height >= 336 && row.layout.heroFrame.width <= 1360, diagnostic);
+        assert.equal(row.layout.columns, width <= 1120 ? 2 : 4, diagnostic);
+        assert.ok(row.metrics.featuredHeadline.fits, diagnostic);
+        await assertTheme(page, colorScheme === "dark", true, diagnostic);
+        if (width !== 1440) continue;
+        for (const [name, selector] of [["central", ".wire-section"], ["mesas", ".mesa-band"], ["practica", ".practica-grid"], ["pie", "footer"]]) {
+          await page.locator(selector).first().screenshot({ path: resolve(snapshots, `${label}-${name}.png`) });
+        }
+        const nav = page.getByRole("navigation", { name: "Principal", exact: true });
+        await nav.getByRole("link", { name: "Agenda", exact: true }).click();
+        await page.locator("#agenda").screenshot({ path: resolve(snapshots, `${label}-agenda.png`) });
+        await nav.getByRole("link", { name: "Servicios", exact: true }).click();
+        await page.locator("#servicios").screenshot({ path: resolve(snapshots, `${label}-servicios.png`) });
+        await page.keyboard.press("Control+k");
+        const dialog = page.getByRole("dialog", { name: "Buscar en toda la edición" });
+        const query = dialog.getByRole("searchbox");
+        await query.fill("fUtBoL");
+        await capture("busqueda");
+        assert.ok(await dialog.getByRole("link", { name: /fútbol/i }).count(), diagnostic);
+        await page.keyboard.press("Escape");
+        assert.ok(await dialog.isHidden(), diagnostic);
+        await page.locator("#desktop-search").click();
+        await query.fill("fUtBoL");
+        await query.press("Enter");
+        await capture("resultados");
+        assert.ok(await dialog.isHidden(), diagnostic);
+        assert.equal(await page.locator("#search").inputValue(), "fUtBoL", diagnostic);
+        assert.ok(await page.locator(".results-grid .story").count(), diagnostic);
+        assert.ok(await page.locator("#hero-frame").isHidden(), diagnostic);
+        await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+        await capture("texto-200");
+        const magnified = viewportDiagnostic(`${label} at 200% text size`, await firstScreen(page));
+        assert.ok(await page.locator(".results-grid .story").first().isVisible(), magnified);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, magnified);
+      } catch (error) {
+        row.failure = error.stack;
+        failures.push(`${label}: ${error.message}`);
+        await capture("fallo").catch(screenError => { row.screenshotError = screenError.message; });
+      } finally {
+        await writeFile(report, JSON.stringify(rows, null, 2));
+        await page.close();
+      }
+    }
+  }
+  assert.deepEqual(failures, [], `Desktop matrix failed. Evidence: ${report}`);
+
+  for (const count of [0, 1, 2, 4, 5, edition.articles.length]) {
+    const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+    const articles = edition.articles.slice(0, count);
+    await page.route("**/news.json", route => route.fulfill({ json: { ...edition, articles } }));
+    await page.goto(url);
+    if (count) await page.locator(featured).waitFor();
+    else await page.locator("#empty:not([hidden])").waitFor();
+    const label = `desktop-coverage-${count}`;
+    const evidence = await firstScreen(page);
+    await page.screenshot({ path: resolve(snapshots, `${label}.png`) });
+    const diagnostic = viewportDiagnostic(label, evidence);
+    assert.equal(await page.locator(".wire-card").count(), Math.min(4, Math.max(0, count - 1)), diagnostic);
+    assert.equal(await page.locator(".mesa-band .story").count(), Math.max(0, count - 5), diagnostic);
+    for (const mesa of await page.locator(".mesa-band").all()) {
+      assert.ok(await mesa.locator(".mesa-grid > .story").count() <= 4, diagnostic);
+      const total = await mesa.locator(".story").count();
+      assert.equal(await mesa.locator(".mesa-count").textContent(), `${total} ${total === 1 ? "nota" : "notas"}`, diagnostic);
+    }
+    const items = await editionCoverage(page);
+    const byId = (a, b) => a.id.localeCompare(b.id);
+    assert.deepEqual(items.sort(byId), articles.map(({ id, url }) => ({ id, href: url })).sort(byId), diagnostic);
+    await page.close();
+  }
+}
+
 async function verifyBrowser() {
   const desktop = await browser.newPage({ viewport: { width: 1365, height: 1000 }, colorScheme: "light" });
   const errors = [];
@@ -618,14 +744,14 @@ async function verifyBrowser() {
   blockEdition = false;
   await retry.click();
   await desktop.locator(stories).first().waitFor();
-  assert.equal(await desktop.locator(stories).count(), 6);
+  assert.equal(await desktop.locator(".wire-card").count(), 4);
   assert.equal(await desktop.locator("#lead h2 a").getAttribute("href"), edition.articles[0].url);
   const leadSource = edition.sources.find(source => source.id === edition.articles[0].source);
   assert.equal(await desktop.locator("#lead .source-tag").textContent(), leadSource.name);
   assert.equal(await desktop.locator("#lead .source-tag").getAttribute("href"), leadSource.url);
-  assert.equal(await desktop.locator("#list").evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length), 3);
-  assert.equal(await desktop.locator(".sections").evaluate(nav => getComputedStyle(nav).position), "static");
-  assert.ok(await desktop.locator("#cover").evaluate(cover => cover.nextElementSibling.id === "noticias"));
+  assert.equal(await desktop.locator(".wire-grid").evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length), 4);
+  assert.equal(await desktop.locator("header.container").evaluate(header => getComputedStyle(header).position), "sticky");
+  assert.ok(await desktop.locator("#hero-frame > #cover").isVisible());
   assert.equal(await desktop.locator("#clear-filters").isVisible(), false);
   assert.equal(await desktop.locator("#result-count").textContent(), "");
   assert.equal(await desktop.locator("#source-list li span").count(), 0);
@@ -633,11 +759,16 @@ async function verifyBrowser() {
   const search = desktop.getByRole("searchbox", { name: "Buscar titulares", exact: true });
   const more = desktop.getByRole("button", { name: "Mostrar más noticias", exact: true });
   const sort = desktop.locator("#sort");
+  assert.ok(await more.isHidden());
+  const byId = (a, b) => a.id.localeCompare(b.id);
+  assert.deepEqual((await editionCoverage(desktop)).sort(byId), edition.articles.map(({ id, url }) => ({ id, href: url })).sort(byId));
+  await sort.selectOption("oldest");
   await more.press("Enter");
   assert.equal(await desktop.locator(stories).count(), 12);
   assert.equal(await desktop.evaluate(() => document.activeElement.closest("article")?.className), "story");
   await search.fill("futbol agropecuario");
-  await desktop.locator("#category").selectOption("Deportes");
+  await desktop.locator("#category-rail").getByRole("button", { name: "Deportes", exact: true }).click();
+  assert.equal(await desktop.locator("#category").inputValue(), "Deportes");
   await desktop.locator("#source").selectOption("casares-hoy");
   assert.equal(await desktop.locator(stories).count(), 1);
   assert.equal(await desktop.locator("#result-count").textContent(), "1 noticia");
@@ -673,8 +804,8 @@ async function verifyBrowser() {
 
   // A concurrent publication must not shift the current page or move focus.
   await sort.selectOption("newest");
-  await more.press("Enter");
   const storyLinks = desktop.locator(`${stories} h3 a`);
+  await storyLinks.first().focus();
   const links = () => storyLinks.evaluateAll(anchors => anchors.map(anchor => anchor.href));
   const before = await links();
   const focused = await desktop.evaluate(() => document.activeElement.href);
@@ -692,7 +823,7 @@ async function verifyBrowser() {
   assert.equal(await desktop.evaluate(() => document.activeElement.href), focused);
   await viewEdition.click();
   assert.equal(await desktop.locator("#lead h2 a").getAttribute("href"), newest.url);
-  assert.equal(await storyLinks.count(), 6);
+  assert.equal(await storyLinks.count(), edition.articles.length);
   assert.deepEqual(errors, []);
 
   const primary = desktop.getByRole("navigation", { name: "Principal", exact: true });
@@ -716,7 +847,7 @@ async function verifyBrowser() {
     "Creado por Andrés Milla y Lautaro Grondona.");
   assert.deepEqual(await desktop.locator(".credit a").evaluateAll(links => links.map(link => link.href)),
     ["https://github.com/Pastorsin", "https://github.com/LGblissed"]);
-  await desktop.locator("#fuentes summary").click();
+  if (!await desktop.locator("#fuentes").evaluate(details => details.open)) await desktop.locator("#fuentes summary").click();
   assert.equal(await desktop.locator("#source-list li a").count(), edition.sources.length);
   assert.equal(await desktop.locator("#source-list li a").first().evaluate(el => getComputedStyle(el).borderRadius), "8px");
 
@@ -766,6 +897,7 @@ async function verifyBrowser() {
   const mobileViolations = await measurePage("revival-mobile",
     { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "light" });
   await verifyResponsiveMatrix();
+  await verifyDesktopMesas();
   await verifyCoverageAndCapture();
   await measureSlowConnection();
   if (liveRoot) {
