@@ -1,6 +1,20 @@
 # Casares News — Bento Cívico e Identidad Casarense
 
-Verificación del 4 de diciembre de 2026. La referencia visual es el laboratorio móvil v2. La comparación del código y la edición congelada usa el candidato local anterior `1c6e5964a3ff218f675789dc7a03c30766927aa8`. La última revisión pública confirmada en el registro local es `a2a232e5af3725d8d85c558e0da5c801db0b0e5a`. El proxy del entorno impidió consultar nuevamente la revisión pública.
+Verificación del 4 de diciembre de 2026. La referencia visual es el laboratorio móvil v2. La integración móvil llegó a `main` en `6b870c1df1be30a4d5f46d18b65d5913b6dffd91`. El registro local de publicación confirma que CI falló antes de desplegar esa revisión. La última edición de Pages confirmada localmente corresponde a `a2a232e5af3725d8d85c558e0da5c801db0b0e5a`.
+
+## Corrección del primer pantallazo
+
+El run falló en la matriz responsive al exigir un titular completo sobre la barra inferior. El ciclo anterior escribía `responsive-matrix.json` después de recorrer todos los perfiles. El sandbox bloqueó el acceso al artefacto remoto. Reproduje el fallo con la misma edición y CSS del commit de `main` a **320 × 568 en claro**, el primer perfil de la matriz. La prueba local en Chromium 150 embebido se ejecutó en un `iframe` con y sin espacio reservado para una barra de desplazamiento. [CI fallido](https://github.com/LGblissed/casares-news-revival/actions/runs/47360126968/job/145135087268) · [Artefactos del run](https://github.com/LGblissed/casares-news-revival/actions/runs/47360126968)
+
+| Perfil medido | Borde inferior del titular antes | Borde inferior después | Inicio de la barra | Titulares completos antes → después |
+| --- | ---: | ---: | ---: | ---: |
+| 320 × 568, ambos temas, sin espacio para la barra de desplazamiento | 511,70 px | 484,09 px | 504 px | 0 → 1 |
+| 320 × 568, ambos temas, con espacio para la barra de desplazamiento | 509,31 px | 484,09 px | 504 px | 0 → 1 |
+| 390 × 844, ambos temas | 511,70 px | 511,70 px | 780 px | 2 → 2 |
+
+El espacio de la cabecera, los filtros, las categorías y los módulos se suma a la altura mínima de 205 px de la portada. A 320 × 568 la barra tapaba el final del titular. La corrección reduce márgenes, relleno y altura mínima de la portada únicamente en orientación vertical con hasta 440 px de ancho y 680 px de alto. A 568 px de altura, la altura mínima calculada pasa de 205 a 170,4 px. Se mantienen el tamaño de letra, las áreas táctiles y el flujo natural de titulares largos. Las posiciones de portada, lista y titulares en 768, 1366 y 1920 px coincidieron en las mediciones antes y después.
+
+En todo perfil móvil de la matriz, la portada debe mostrar su titular completo. En ambos perfiles de 390 × 844, táctil y con puntero de escritorio, también debe caber el primer titular del listado. La nueva prueba registra anchura, altura, tema, geometría de la introducción y de ambos titulares, y posición de la barra antes de interrumpir el CI. Guarda capturas de las combinaciones fallidas y continúa para detectar otras.
 
 ## Integración móvil
 
@@ -16,34 +30,28 @@ Verificación del 4 de diciembre de 2026. La referencia visual es el laboratorio
 | Pruebas existentes antes y después | 25 de Python y 10 de JavaScript aprobadas en ambas revisiones, incluidos los cinco serializadores. |
 | Edición congelada | `news.json` idéntico byte por byte. Mismos 17 pares de identificador y URL, con seis fuentes representadas. |
 | Flujo de la interfaz | Cuatro escenarios aprobados con el módulo real `app.mjs` y dobles de DOM. Cubren edición completa, acceso directo a Ciudad, edición unitaria y vacía. La edición completa recorrió cada par de ID y URL una sola vez después de paginar. |
-| Peso de los archivos | HTML, CSS y JavaScript pasan de 57.653 a 67.600 bytes sin compresión. El WebP aprobado conserva exactamente sus 211.116 bytes. |
+| Peso de los archivos | La corrección añade 567 bytes de CSS sin compresión. HTML, CSS y JavaScript suman 68.167 bytes. El WebP aprobado conserva exactamente sus 211.116 bytes. |
 | Contraste calculado sobre los colores CSS | En los textos y las categorías comprobados, los mínimos son 5,94:1 en claro y 8,22:1 en oscuro. Con el fondo más claro previsto bajo el degradado de la portada, el mínimo calculado es 5,63:1. Esta comprobación abarca los colores indicados. [WCAG 2.2, contraste mínimo](https://www.w3.org/TR/WCAG22/#contrast-minimum) |
-| Navegador, accesibilidad y rendimiento | Chrome falló al iniciar por permisos de Crashpad y Mojo. Playwright y RDFLib faltan en este entorno. Quedan pendientes la ejecución de axe y las descargas RDF, las capturas inspeccionadas, la comparación de píxeles en escritorio, las métricas de carga e interacción y la prueba táctil en dispositivos físicos. |
+| Navegador, accesibilidad y rendimiento | El sondeo local registró 32 perfiles de diseño en Chromium embebido, 16 antes y 16 después. El navegador de CI y la inspección de sus capturas siguen pendientes. El Chrome del sandbox falla por permisos de Crashpad y Mojo y faltan Playwright y RDFLib. |
 
 ## Repetir la revisión visual
 
-Desde `revival-2026`, en PowerShell personal con Chrome, Git, Python y Node.js. La comparación usa la misma edición de respaldo para ambos sitios. Si la réplica del candidato anterior sigue en el equipo, se toma de allí. En otra computadora se puede usar la última revisión pública conocida como referencia alternativa.
+Desde `revival-2026`, en PowerShell personal con Chrome, Git, Python y Node.js. Este diagnóstico carga la misma edición de respaldo en el commit que falló y en la corrección. Usa la clonación exacta que dejó el publicador.
 
 ```powershell
-$previous = Get-ChildItem ../.preview -Directory -Filter 'cron-release-integration-*' -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if ($previous) {
-    $record = Get-Content -Raw -LiteralPath (Join-Path $previous.FullName 'verification.json') | ConvertFrom-Json
-    $env:CASARES_BASELINE_SITE = (Join-Path $record.checkoutPath 'site')
-} else {
-    if (-not (Test-Path .preview/mobile-baseline/.git)) {
-        git clone https://github.com/LGblissed/casares-news-revival.git .preview/mobile-baseline
-    }
-    git -C .preview/mobile-baseline checkout --detach a2a232e5af3725d8d85c558e0da5c801db0b0e5a
-    $env:CASARES_BASELINE_SITE = (Resolve-Path .preview/mobile-baseline/site).Path
-}
-python scripts/readiness.py --browser-channel chrome
+$env:CASARES_BASELINE_SITE = (Resolve-Path '.preview/production-ffca9c95f0a34d618ff0bccefce86740/checkout/site').Path
+$env:CASARES_BROWSER_CHANNEL = 'chrome'
+$env:CASARES_RESPONSIVE_ONLY = '1'
+python edition.py build --state .cache/responsive-reproduction.json
+npm.cmd install --ignore-scripts --omit=optional --no-package-lock
+node tests/browser.mjs
+Remove-Item Env:CASARES_RESPONSIVE_ONLY
 ```
 
-El verificador guarda en `.preview/readiness/<ejecución>/browser/` capturas en ambos temas de introducción, portada, lectura, filtros, barra inferior, Agenda, Servicios y pie. También genera la comparación de escritorio, la matriz de anchuras y orientación, la prueba con texto ampliado y la simulación de conexión limitada. La prueba de zoom reproduce el viewport CSS y la densidad de 200 %. Las mediciones de interacción y carga son de laboratorio.
+El diagnóstico guarda `responsive-matrix-baseline.json`, `responsive-matrix.json` y las capturas de fallos bajo `.preview/screenshots/`. Para la revisión completa, `python scripts/readiness.py --browser-channel chrome` incluye también accesibilidad, descargas RDF, capturas de escritorio y simulación de conexión limitada. En otra computadora se puede clonar `main`, abrir la copia en `6b870c1` y apuntar `CASARES_BASELINE_SITE` a su carpeta `site`.
 
 ## Preparación incremental
 
-Desde la raíz del proyecto, `.\revival-2026\scripts\Activate-Production.ps1 -PrepareOnly` prepara el commit sin publicar. El script admite la revisión base y los archivos idénticos al candidato anterior auditado. Si la base pública todavía tiene cambios previos pendientes, los prepara en un commit separado de la integración móvil. Tras la aprobación, el mismo script sin el parámetro publica incrementalmente y verifica CI y Pages.
+Desde la raíz del proyecto, `.\revival-2026\scripts\Activate-Production.ps1 -PrepareOnly` prepara un commit sobre `6b870c1` o un descendiente que conserve los archivos de la corrección. El alcance incluye el CSS móvil, las pruebas, el informe y el publicador. Tras la aprobación, el mismo script sin el parámetro publica incrementalmente y verifica CI y Pages.
 
 El cron `13,43 * * * *` pertenece a la corrección operativa anterior. Esta integración conserva el archivo del workflow byte por byte respecto del candidato local de referencia. El último diagnóstico de PowerShell personal registró el workflow activo, `CASARES_LIVE=true` y cero ejecuciones `schedule` antes de publicar ese cambio. La operación autónoma se verifica con `-CheckSchedule` cuando aparezca una ejecución programada. [Documentación de GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)

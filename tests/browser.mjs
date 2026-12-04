@@ -54,19 +54,55 @@ async function firstScreen(page) {
   return page.evaluate(() => {
     const nav = document.querySelector(".sections");
     const docked = getComputedStyle(nav).position === "fixed";
-    const limit = docked ? nav.getBoundingClientRect().top : innerHeight;
+    const visibleHeight = window.visualViewport?.height ?? innerHeight;
+    const limit = Math.min(visibleHeight, docked ? nav.getBoundingClientRect().top : visibleHeight);
+    const box = element => {
+      if (!element?.getClientRects().length) return null;
+      const { top, bottom } = element.getBoundingClientRect();
+      return { top, bottom, fits: top >= 0 && bottom <= limit };
+    };
     const headings = [...document.querySelectorAll("#lead :is(h2, h3), #list h3")]
-      .filter(heading => heading.getClientRects().length);
+      .map(box).filter(Boolean);
+    const featuredHeadline = box(document.querySelector("#lead :is(h2, h3)"));
+    const firstListHeadline = box(document.querySelector("#list h3"));
     return {
-      firstHeadlineY: Math.round(headings[0]?.getBoundingClientRect().top ?? -1),
-      firstCardY: Math.round(document.querySelector("#list .story")?.getBoundingClientRect().top ?? -1),
-      visibleHeadlines: headings.filter(heading => heading.getBoundingClientRect().bottom <= limit).length,
+      viewport: { width: innerWidth, height: innerHeight, visibleHeight, scrollWidth: document.documentElement.scrollWidth },
+      theme: document.documentElement.dataset.theme,
+      dockTop: docked ? nav.getBoundingClientRect().top : null,
+      visibleBottom: limit,
+      firstHeadlineY: headings[0]?.top ?? -1,
+      firstCardY: box(document.querySelector("#list .story"))?.top ?? -1,
+      visibleHeadlines: headings.filter(heading => heading.fits).length,
+      featuredHeadline,
+      firstListHeadline,
+      introduction: Object.fromEntries([
+        ["header", "header.container"], ["section", "#noticias .section-heading"],
+        ["filters", "#filters"], ["categories", "#category-rail"],
+        ["overview", "#edition-overview"], ["cover", "#cover"],
+      ].map(([label, selector]) => [label, box(document.querySelector(selector))])),
       contentVisibleByMs: performance.now(),
       imageRequests: performance.getEntriesByType("resource").filter(entry => entry.name.endsWith(".webp")).length,
       encodedBodyBytes: [...performance.getEntriesByType("navigation"), ...performance.getEntriesByType("resource")]
         .reduce((sum, entry) => sum + entry.encodedBodySize, 0),
     };
   });
+}
+
+function viewportDiagnostic(label, metrics) {
+  const { width, height } = metrics.viewport;
+  return `${label} ${width}×${height} ${metrics.theme}: ${JSON.stringify(metrics)}`;
+}
+
+function assertFirstScreen(label, metrics, minimum) {
+  const diagnostic = viewportDiagnostic(label, metrics);
+  assert.ok(metrics.firstHeadlineY >= 0 && metrics.firstHeadlineY < metrics.viewport.height - 76,
+    `The first headline must start above the bottom control area. ${diagnostic}`);
+  assert.ok(metrics.visibleHeadlines >= minimum,
+    `Expected at least ${minimum} complete headline(s) above the dock. ${diagnostic}`);
+  assert.ok(metrics.featuredHeadline?.fits, `The complete cover headline must be above the dock. ${diagnostic}`);
+  if (minimum === 2) {
+    assert.ok(metrics.firstListHeadline?.fits, `The first list headline must also be above the dock. ${diagnostic}`);
+  }
 }
 
 async function auditPage(page, label) {
@@ -109,9 +145,9 @@ async function measurePage(label, options) {
     return { width: image.naturalWidth, height: image.naturalHeight, alt: image.alt, url: image.currentSrc };
   });
   if (options.isMobile) {
-    assert.ok(initial.visibleHeadlines >= 2, "390px first screen should show at least two complete headlines");
-    assert.equal(await page.locator(".cover img").getAttribute("loading"), "eager");
-    assert.equal(await page.locator(".cover img").evaluate(image => getComputedStyle(image).objectFit), "cover");
+    const diagnostic = viewportDiagnostic(label, initial);
+    assert.equal(await page.locator(".cover img").getAttribute("loading"), "eager", diagnostic);
+    assert.equal(await page.locator(".cover img").evaluate(image => getComputedStyle(image).objectFit), "cover", diagnostic);
   }
   await page.screenshot({ path: resolve(snapshots, `${label}-first-screen.png`) });
   assert.ok(Math.abs(artwork.width / artwork.height - 16 / 9) < 0.03);
@@ -138,8 +174,10 @@ async function measurePage(label, options) {
   metrics.chromium = browser.version();
   await writeFile(resolve(snapshots, `${label}-performance.json`), JSON.stringify(metrics, null, 2));
   await page.screenshot({ path: resolve(snapshots, `${label}.png`), fullPage: true });
+  if (options.isMobile) assertFirstScreen(label, initial, 2);
   const violations = await auditPage(page, label);
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
+    viewportDiagnostic(label, initial));
   await page.close();
   assert.deepEqual(problems, []);
   assert.ok(requests.every(request => request.startsWith(url)), "unexpected third-party request");
@@ -148,53 +186,74 @@ async function measurePage(label, options) {
   return violations;
 }
 
-async function verifyResponsiveMatrix() {
+async function verifyResponsiveMatrix(variant = "demo") {
   const viewports = [[320, 568], [360, 640], [375, 667], [390, 844], [412, 732], [430, 932],
     [768, 1024], [1366, 768], [1920, 1080], [844, 390]];
   const results = [];
+  const report = resolve(snapshots, variant === "demo" ? "responsive-matrix.json" : `responsive-matrix-${variant}.json`);
+  const address = new URL(`../${variant}/`, url).href;
+  const checkProfile = async (profile, options, check) => {
+    const page = await browser.newPage(options);
+    const row = { profile, requested: options.viewport, requestedTheme: options.colorScheme ?? "light" };
+    results.push(row);
+    try {
+      await page.goto(address);
+      await page.locator(stories).first().waitFor();
+      row.metrics = await firstScreen(page);
+      await check(page, row.metrics);
+    } catch (error) {
+      row.failure = `${profile} ${row.requested.width}×${row.requested.height} ${row.requestedTheme}: ${error.message}`;
+      const { width, height } = row.requested;
+      try {
+        await page.screenshot({ path: resolve(snapshots, `responsive-${variant}-${profile}-${width}x${height}-${row.requestedTheme}.png`) });
+      } catch (screenshotError) {
+        row.screenshotError = screenshotError.message;
+      }
+    } finally {
+      await writeFile(report, JSON.stringify(results, null, 2));
+      await page.close();
+    }
+  };
   for (const [width, height] of viewports) {
     for (const colorScheme of ["light", "dark"]) {
       const phone = width <= 760 || height < 481;
-      const page = await browser.newPage({ viewport: { width, height }, colorScheme,
-        isMobile: phone, hasTouch: phone });
-      await page.goto(url);
-      await page.locator(stories).first().waitFor();
-      await assertTheme(page, colorScheme === "dark");
-      const metrics = await firstScreen(page);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      if (phone) {
-        assert.ok(metrics.firstHeadlineY >= 0 && metrics.firstHeadlineY < height - 76);
-        assert.ok(metrics.visibleHeadlines >= 1);
-      }
-      if (width === 320) {
-        await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
-        await page.getByRole("button", { name: "Filtros", exact: true }).tap();
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-        assert.ok(await page.locator("#category").isVisible());
-        const lastSection = page.getByRole("link", { name: "Servicios", exact: true });
-        await lastSection.tap();
-        assert.ok(await page.locator("#servicios").isVisible());
-      }
-      results.push({ width, height, colorScheme, ...metrics });
-      await page.close();
+      await checkProfile("matrix", { viewport: { width, height }, colorScheme, isMobile: phone, hasTouch: phone },
+        async (page, metrics) => {
+          const diagnostic = viewportDiagnostic("Responsive matrix", metrics);
+          await assertTheme(page, colorScheme === "dark", true, diagnostic);
+          assert.ok(metrics.viewport.scrollWidth <= metrics.viewport.width, `Horizontal document overflow. ${diagnostic}`);
+          if (phone) assertFirstScreen("Responsive matrix", metrics, width === 390 && height === 844 ? 2 : 1);
+          if (width !== 320) return;
+          await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+          await page.getByRole("button", { name: "Filtros", exact: true }).tap();
+          const magnified = viewportDiagnostic("Responsive matrix at 200% text size", await firstScreen(page));
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, magnified);
+          assert.ok(await page.locator("#category").isVisible(), magnified);
+          const lastSection = page.getByRole("link", { name: "Servicios", exact: true });
+          await lastSection.tap();
+          assert.ok(await page.locator("#servicios").isVisible(), magnified);
+        });
     }
   }
-  const narrowDesktop = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  await narrowDesktop.goto(url);
-  await narrowDesktop.locator(stories).first().waitFor();
-  assert.equal(await narrowDesktop.locator(".sections").evaluate(nav => getComputedStyle(nav).position), "fixed");
-  assert.ok((await firstScreen(narrowDesktop)).visibleHeadlines >= 2);
-  await narrowDesktop.close();
-  const zoom = await browser.newPage({ viewport: { width: 683, height: 450 }, deviceScaleFactor: 2 });
-  await zoom.goto(url);
-  await zoom.locator(featured).waitFor();
-  assert.ok(await zoom.evaluate(() => devicePixelRatio === 2 && innerWidth === 683 &&
-    document.documentElement.scrollWidth <= innerWidth));
-  await zoom.getByRole("navigation", { name: "Principal" }).getByRole("link", { name: "Servicios", exact: true }).press("Enter");
-  assert.ok(await zoom.locator("#servicios").isVisible());
-  await zoom.screenshot({ path: resolve(snapshots, "zoom-200-equivalent.png") });
-  await zoom.close();
-  await writeFile(resolve(snapshots, "responsive-matrix.json"), JSON.stringify(results, null, 2));
+  await checkProfile("narrow-pointer", { viewport: { width: 390, height: 844 }, colorScheme: "light" }, async (page, metrics) => {
+    assert.equal(await page.locator(".sections").evaluate(nav => getComputedStyle(nav).position), "fixed",
+      viewportDiagnostic("Narrow viewport with desktop pointer", metrics));
+    assertFirstScreen("Narrow viewport with desktop pointer", metrics, 2);
+  });
+  await checkProfile("zoom-200-equivalent", { viewport: { width: 683, height: 450 }, deviceScaleFactor: 2 }, async (page, metrics) => {
+    const diagnostic = viewportDiagnostic("200% zoom equivalent", metrics);
+    assert.ok(await page.locator(featured).isVisible(), diagnostic);
+    assert.ok(await page.evaluate(() => devicePixelRatio === 2 && innerWidth === 683 &&
+      document.documentElement.scrollWidth <= innerWidth), diagnostic);
+    await page.getByRole("navigation", { name: "Principal" }).getByRole("link", { name: "Servicios", exact: true }).press("Enter");
+    assert.ok(await page.locator("#servicios").isVisible(), diagnostic);
+    if (variant === "demo") await page.screenshot({ path: resolve(snapshots, "zoom-200-equivalent.png") });
+  });
+  const failures = results.filter(row => row.failure);
+  for (const row of failures) console.error(`${variant}: ${row.failure}`);
+  if (variant === "demo") {
+    assert.equal(failures.length, 0, `Responsive matrix failed. Evidence: ${report}\n${failures.map(row => row.failure).join("\n")}`);
+  }
 }
 
 async function editionCoverage(page) {
@@ -309,7 +368,7 @@ async function measureSlowConnection() {
   }, null, 2));
 }
 
-async function assertTheme(page, dark, withCards = true) {
+async function assertTheme(page, dark, withCards = true, diagnostic) {
   const button = page.getByRole("button", { name: "Modo oscuro", exact: true });
   const colors = await page.evaluate(selector => {
     const body = getComputedStyle(document.body);
@@ -329,11 +388,11 @@ async function assertTheme(page, dark, withCards = true) {
     desktopDark: { background: "rgb(17, 28, 25)", text: "rgb(238, 244, 238)", border: "rgb(58, 77, 68)" },
   };
   const palette = palettes[`${colors.mobile ? "mobile" : "desktop"}${dark ? "Dark" : "Light"}`];
-  assert.equal(await button.getAttribute("aria-pressed"), String(dark));
-  assert.equal(colors.background, palette.background);
-  assert.equal(colors.text, palette.text);
+  assert.equal(await button.getAttribute("aria-pressed"), String(dark), diagnostic);
+  assert.equal(colors.background, palette.background, diagnostic);
+  assert.equal(colors.text, palette.text, diagnostic);
   if (withCards) {
-    assert.deepEqual(colors.card, { background: "rgba(0, 0, 0, 0)", text: palette.text, border: palette.border });
+    assert.deepEqual(colors.card, { background: "rgba(0, 0, 0, 0)", text: palette.text, border: palette.border }, diagnostic);
   }
 }
 
@@ -526,10 +585,7 @@ async function verifyMobileFeatureEdges() {
   await city.close();
 }
 
-try {
-  const channel = process.env.CASARES_BROWSER_CHANNEL;
-  browser = channel === "webkit" ? await webkit.launch() : await chromium.launch(channel ? { channel } : {});
-  console.log(`${browser.browserType().name()} started:`, browser.version());
+async function verifyBrowser() {
   const desktop = await browser.newPage({ viewport: { width: 1365, height: 1000 }, colorScheme: "light" });
   const errors = [];
   desktop.on("pageerror", error => errors.push(error));
@@ -729,6 +785,18 @@ try {
   assert.deepEqual({ desktopViolations, mobileViolations, darkViolations },
     { desktopViolations: [], mobileViolations: [], darkViolations: [] });
   console.log("Browser checks passed. Screenshots saved to", snapshots);
+}
+
+try {
+  const channel = process.env.CASARES_BROWSER_CHANNEL;
+  browser = channel === "webkit" ? await webkit.launch() : await chromium.launch(channel ? { channel } : {});
+  console.log(`${browser.browserType().name()} started:`, browser.version());
+  if (process.env.CASARES_RESPONSIVE_ONLY === "1") {
+    if (baselineRoot) await verifyResponsiveMatrix("baseline");
+    await verifyResponsiveMatrix();
+  } else {
+    await verifyBrowser();
+  }
 } finally {
   await browser?.close();
   await new Promise(resolveClosed => server.close(resolveClosed));
