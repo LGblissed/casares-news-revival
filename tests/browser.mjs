@@ -100,6 +100,11 @@ function assertFirstScreen(label, metrics, minimum) {
   assert.ok(metrics.visibleHeadlines >= minimum,
     `Expected at least ${minimum} complete headline(s) above the dock. ${diagnostic}`);
   assert.ok(metrics.featuredHeadline?.fits, `The complete cover headline must be above the dock. ${diagnostic}`);
+  const { width, height } = metrics.viewport;
+  if (width <= 360 && height <= 620 && height > width) {
+    assert.ok(metrics.featuredHeadline.bottom <= metrics.visibleBottom - 10,
+      `The cover headline needs 10 CSS px of clearance above the dock. ${diagnostic}`);
+  }
   if (minimum === 2) {
     assert.ok(metrics.firstListHeadline?.fits, `The first list headline must also be above the dock. ${diagnostic}`);
   }
@@ -555,7 +560,7 @@ async function verifyMobileReading() {
 }
 
 async function verifyMobileFeatureEdges() {
-  const settings = { viewport: { width: 320, height: 660 }, isMobile: true, hasTouch: true };
+  const settings = { viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true };
   const singleton = await browser.newPage(settings);
   const longTitle = "Una publicación sobre actividades culturales de Carlos Casares ".repeat(4).trim();
   const onlyArticle = { ...edition.articles[0], title: longTitle };
@@ -564,6 +569,10 @@ async function verifyMobileFeatureEdges() {
   const hero = singleton.locator(featured);
   await hero.waitFor();
   assert.equal(await hero.textContent(), longTitle);
+  await hero.evaluate(link => link.closest("h3").scrollIntoView({ block: "center" }));
+  const longHeadline = await firstScreen(singleton);
+  assert.ok(longHeadline.featuredHeadline?.fits && longHeadline.featuredHeadline.bottom <= longHeadline.visibleBottom - 10,
+    `The full long headline must be readable with 10 CSS px of clearance after scrolling. ${viewportDiagnostic("Long headline", longHeadline)}`);
   assert.equal(await singleton.locator(stories).count(), 0);
   assert.ok(await singleton.locator("#more").isHidden());
   assert.ok(await singleton.locator("#empty").isHidden());

@@ -376,6 +376,14 @@ footer { display: flex; flex-direction: column; align-items: center; text-align:
   .bento-kpi { padding: 6px 8px; }
   .bento-hero { min-height: 170px; min-height: clamp(164px, 30svh, 188px); margin-bottom: 8px; }
   .bento-hero-body { padding-top: 2.75rem; }
+
+  @media (max-width: 360px) and (max-height: 620px) {
+    .bento-hero { min-height: 142px; min-height: calc(clamp(164px, 30svh, 188px) - 1.75rem); }
+    .bento-hero-body {
+      padding-top: 1rem;
+      background: linear-gradient(transparent, rgba(8, 14, 11, .74) .875rem);
+    }
+  }
 }
 
 @media (min-width: 620px) and (max-width: 960px) and (max-height: 480px) and (orientation: landscape) {

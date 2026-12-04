@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $repo = 'LGblissed/casares-news-revival'
 $repoUrl = "https://github.com/$repo"
 $web = 'https://lgblissed.github.io/casares-news-revival/'
-$baseline = '6b870c1df1be30a4d5f46d18b65d5913b6dffd91'
+$baseline = 'ee196cc4baf265a462a56036ac03bd7093fb8e1a'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $job = Join-Path $root ('.preview/production-' + [Guid]::NewGuid().ToString('N'))
 $checkout = Join-Path $job 'checkout'
@@ -234,7 +234,7 @@ try {
         $staged = @(Run git @('-C', $checkout, 'diff', '--cached', '--name-only'))
         if (Compare-Object $staged $changed -CaseSensitive) { throw 'Unexpected staged paths.' }
         Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'user.name=LGblissed',
-            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Keep the mobile cover headline above the dock on short screens')
+            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Give the cover headline clearance above the mobile dock')
         if (!$PrepareOnly) {
             Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'push.followTags=false',
                 '-c', 'credential.https://github.com.helper=', '-c', 'credential.https://github.com.helper=!gh auth git-credential',

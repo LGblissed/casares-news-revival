@@ -16,6 +16,8 @@ El espacio de la cabecera, los filtros, las categorías y los módulos se suma a
 
 En todo perfil móvil de la matriz, la portada debe mostrar su titular completo. En ambos perfiles de 390 × 844, táctil y con puntero de escritorio, también debe caber el primer titular del listado. La nueva prueba registra anchura, altura, tema, geometría de la introducción y de ambos titulares, y posición de la barra antes de interrumpir el CI. Guarda capturas de las combinaciones fallidas y continúa para detectar otras.
 
+La corrida de `ee196cc` confirmó el recorte a 320 × 568 en ambos temas. Según la evidencia del run, el titular llegaba a 509,84 px y la barra empezaba en 504 px. El segundo ajuste recupera 28 px en la variante más corta a tamaño de texto predeterminado. La prueba exige ahora 10 px de margen en ese perfil y comprueba que un titular de 251 caracteres se puede leer completo al desplazar. La medición posterior en Chromium embebido dio 47,91 px de margen con el titular de la edición. La corrida completa con Chrome de CI queda pendiente. [Run `47364257079`](https://github.com/LGblissed/casares-news-revival/actions/runs/47364257079)
+
 ## Integración móvil
 
 - **Bento Cívico.** La cabecera integra marca, lugar y fecha de edición. La introducción reúne búsqueda, filtros, categorías desplazables y tres módulos calculados a partir de la edición. Los módulos cuentan titulares de la edición, actividades próximas de la agenda y fuentes distintas representadas en las noticias. El acceso a Agenda abre el período Próximas.
@@ -39,7 +41,7 @@ En todo perfil móvil de la matriz, la portada debe mostrar su titular completo.
 Desde `revival-2026`, en PowerShell personal con Chrome, Git, Python y Node.js. Este diagnóstico carga la misma edición de respaldo en el commit que falló y en la corrección. Usa la clonación exacta que dejó el publicador.
 
 ```powershell
-$env:CASARES_BASELINE_SITE = (Resolve-Path '.preview/production-ffca9c95f0a34d618ff0bccefce86740/checkout/site').Path
+$env:CASARES_BASELINE_SITE = (Resolve-Path '.preview/production-67d6e0e7114d467187600d35e57adfc6/checkout/site').Path
 $env:CASARES_BROWSER_CHANNEL = 'chrome'
 $env:CASARES_RESPONSIVE_ONLY = '1'
 python edition.py build --state .cache/responsive-reproduction.json
@@ -48,10 +50,10 @@ node tests/browser.mjs
 Remove-Item Env:CASARES_RESPONSIVE_ONLY
 ```
 
-El diagnóstico guarda `responsive-matrix-baseline.json`, `responsive-matrix.json` y las capturas de fallos bajo `.preview/screenshots/`. Para la revisión completa, `python scripts/readiness.py --browser-channel chrome` incluye también accesibilidad, descargas RDF, capturas de escritorio y simulación de conexión limitada. En otra computadora se puede clonar `main`, abrir la copia en `6b870c1` y apuntar `CASARES_BASELINE_SITE` a su carpeta `site`.
+El diagnóstico guarda `responsive-matrix-baseline.json`, `responsive-matrix.json` y las capturas de fallos bajo `.preview/screenshots/`. Para la revisión completa, `python scripts/readiness.py --browser-channel chrome` incluye también accesibilidad, descargas RDF, capturas de escritorio y simulación de conexión limitada. En otra computadora se puede clonar `main`, abrir la copia en `ee196cc` y apuntar `CASARES_BASELINE_SITE` a su carpeta `site`.
 
 ## Preparación incremental
 
-Desde la raíz del proyecto, `.\revival-2026\scripts\Activate-Production.ps1 -PrepareOnly` prepara un commit sobre `6b870c1` o un descendiente que conserve los archivos de la corrección. El alcance incluye el CSS móvil, las pruebas, el informe y el publicador. Tras la aprobación, el mismo script sin el parámetro publica incrementalmente y verifica CI y Pages.
+Desde la raíz del proyecto, `.\revival-2026\scripts\Activate-Production.ps1 -PrepareOnly` prepara un commit sobre `ee196cc` o un descendiente que conserve los archivos de la corrección. El alcance incluye el CSS móvil, las pruebas, el informe y el publicador. Tras la aprobación, el mismo script sin el parámetro publica incrementalmente y verifica CI y Pages.
 
 El cron `13,43 * * * *` pertenece a la corrección operativa anterior. Esta integración conserva el archivo del workflow byte por byte respecto del candidato local de referencia. El último diagnóstico de PowerShell personal registró el workflow activo, `CASARES_LIVE=true` y cero ejecuciones `schedule` antes de publicar ese cambio. La operación autónoma se verifica con `-CheckSchedule` cuando aparezca una ejecución programada. [Documentación de GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
