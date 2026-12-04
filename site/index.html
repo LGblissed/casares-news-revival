@@ -2,7 +2,7 @@
 <html lang="es-AR">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="Titulares de Carlos Casares, con enlaces a los medios locales.">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
@@ -58,13 +58,14 @@
       <form id="filters" class="filters" role="search" aria-label="Buscar y filtrar noticias" hidden>
         <label class="search-field"><span class="sr-only">Buscar titulares</span>
           <span aria-hidden="true">⌕</span>
-          <input type="search" id="search" placeholder="Buscar titulares…" maxlength="160">
+          <input type="search" id="search" placeholder="Buscar titulares…" maxlength="160" enterkeyhint="search">
         </label>
         <label><span class="sr-only">Categoría</span><select id="category"><option value="">Todas las categorías</option></select></label>
         <label><span class="sr-only">Medio</span><select id="source"><option value="">Todos los medios</option></select></label>
-        <label><span class="sr-only">Orden cronológico</span>
+        <label class="filter-sort"><span class="sr-only">Orden cronológico</span>
           <select id="sort"><option value="newest">Más recientes</option><option value="oldest">Más antiguas</option></select>
         </label>
+        <button type="button" id="clear-filters" class="outline" aria-label="Limpiar búsqueda y filtros" hidden>Limpiar</button>
       </form>
       <div id="list" class="articles" aria-busy="true"></div>
       <div id="empty" class="empty" hidden>

@@ -4,7 +4,7 @@ import { formats, serialize } from "./semantic.mjs";
 const byId = id => document.getElementById(id);
 const elements = Object.fromEntries([
   "cover", "lead", "edition-date", "edition-status", "result-count", "filters", "search", "category",
-  "source", "sort", "list", "empty", "empty-message", "recover", "more", "source-list", "format",
+  "source", "sort", "list", "empty", "empty-message", "recover", "more", "source-list", "format", "clear-filters",
   "download", "export-status", "advanced-link", "avanzado", "new-edition",
   "noticias", "news-heading", "agenda", "servicios", "events", "agenda-count", "agenda-empty",
   "agenda-date", "agenda-category", "agenda-period", "agenda-filters",
@@ -17,6 +17,9 @@ const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: zone, dateStyle: 
 const timeFormat = new Intl.DateTimeFormat("es-AR", { timeStyle: "short", timeZone: zone });
 const labels = { noticias: "Últimas noticias", ciudad: "Ciudad", cultura: "Cultura", deportes: "Deportes" };
 const navigation = [...document.querySelectorAll("[data-section]")];
+const phone = matchMedia("(max-width: 600px) and (pointer: coarse)");
+const allCategories = elements.category.options[0].textContent;
+const allSources = elements.source.options[0].textContent;
 let edition;
 let sources = new Map();
 let visibleCount = PAGE_SIZE;
@@ -26,6 +29,7 @@ let lastPayload;
 let activeReadingKey;
 let pendingEdition;
 let currentSection = "noticias";
+let lastSuccessfulLoad = 0;
 
 function node(tag, value, className) {
   const element = document.createElement(tag);
@@ -69,7 +73,38 @@ function showEmpty(message, button) {
   elements.recover.hidden = !button;
 }
 
-function renderArticles() {
+function updateMobileFilters() {
+  const active = phone.matches && Boolean(elements.search.value.trim() || elements.category.value ||
+    elements.source.value || elements.sort.value === "oldest");
+  elements["clear-filters"].hidden = !active;
+  elements.filters.classList.toggle("has-clear", active);
+}
+
+function arrangeMobile() {
+  if (phone.matches) {
+    elements.filters.after(elements.cover);
+    elements.category.options[0].textContent = "Categoría";
+    elements.source.options[0].textContent = "Medio";
+  } else if (elements.cover.parentElement === elements.noticias) {
+    elements.noticias.before(elements.cover);
+    elements.category.options[0].textContent = allCategories;
+    elements.source.options[0].textContent = allSources;
+  }
+  updateMobileFilters();
+}
+
+function titleLink(card) {
+  return card.querySelector("h3 a");
+}
+
+function readingPosition() {
+  if (!phone.matches || elements.list.getBoundingClientRect().top >= 0 || elements.noticias.hidden) return null;
+  const story = [...elements.list.children].find(card => card.getBoundingClientRect().bottom > 0);
+  if (!story) return null;
+  return { href: titleLink(story).href, top: story.getBoundingClientRect().top };
+}
+
+function renderArticles(anchorUrl) {
   const filters = {
     query: elements.search.value,
     category: elements.category.value,
@@ -84,7 +119,11 @@ function renderArticles() {
   const showCover = !!featured && !filtered && currentSection === "noticias";
   elements.cover.hidden = !showCover;
   elements.lead.replaceChildren(...(showCover ? story(featured, true) : []));
-  const page = pageArticles(showCover ? exportArticles.slice(1) : exportArticles, visibleCount);
+  const collection = showCover ? exportArticles.slice(1) : exportArticles;
+  if (anchorUrl) {
+    visibleCount = Math.max(visibleCount, collection.findIndex(article => article.url === anchorUrl) + 1);
+  }
+  const page = pageArticles(collection, visibleCount);
   elements.list.replaceChildren(...page.articles.map(storyCard));
   elements.list.setAttribute("aria-busy", "false");
   elements.more.hidden = !page.hasMore;
@@ -92,6 +131,7 @@ function renderArticles() {
   elements["export-status"].textContent = "";
   const count = exportArticles.length;
   elements["result-count"].textContent = searching ? (count === 1 ? "1 noticia" : `${count} noticias`) : "";
+  updateMobileFilters();
   elements.empty.hidden = !!count;
   if (!count) {
     if (filtered) showEmpty("No hay noticias que coincidan con estos filtros.", "Limpiar filtros");
@@ -156,7 +196,10 @@ function selectSection(section) {
 
 function useHash() {
   const section = location.hash.slice(1);
-  if (navigation.some(link => link.dataset.section === section)) selectSection(section);
+  if (navigation.some(link => link.dataset.section === section)) {
+    if (!phone.matches || currentSection !== section) selectSection(section);
+  }
+  else if (phone.matches && !section && currentSection !== "noticias") selectSection("noticias");
   else if (section === "avanzado") {
     if (!Object.hasOwn(labels, currentSection)) selectSection("noticias");
     elements.avanzado.open = true;
@@ -166,14 +209,27 @@ function useHash() {
 }
 
 for (const link of navigation) {
-  link.addEventListener("click", () => {
+  link.addEventListener("click", event => {
+    const mobileNavigation = phone.matches;
+    if (mobileNavigation && (event.defaultPrevented || event.button !== 0 || event.metaKey ||
+        event.ctrlKey || event.shiftKey || event.altKey)) return;
     if (currentSection !== link.dataset.section) {
       elements.filters.reset();
       visibleCount = PAGE_SIZE;
     }
-    selectSection(link.dataset.section);
+    if (!mobileNavigation || currentSection !== link.dataset.section) selectSection(link.dataset.section);
+    if (mobileNavigation) {
+      event.preventDefault();
+      if (location.hash !== link.hash) history.pushState(null, "", link.hash);
+      const target = Object.hasOwn(labels, currentSection) ? elements.noticias : byId(currentSection);
+      target.focus({ preventScroll: true });
+      target.scrollIntoView();
+    }
   });
 }
+arrangeMobile();
+if (typeof phone.addEventListener === "function") phone.addEventListener("change", arrangeMobile);
+else phone.addListener?.(arrangeMobile);
 selectSection("noticias");
 useHash();
 window.addEventListener("hashchange", useHash);
@@ -186,7 +242,7 @@ function setOptions(select, options) {
   if (options.some(([id]) => id === value)) select.value = value;
 }
 
-function updateMetadata() {
+function updateMetadata(updateSources = true) {
   const acquired = edition.deployment?.hasLive ?? edition.sources.some(source => source.lastSuccess);
   const date = acquired ? edition.deployment?.publishedAt || edition.lastAttempt || edition.seedDate : edition.seedDate;
   elements["edition-date"].textContent = `Edición del ${fullDate.format(timestamp(date))}`;
@@ -200,17 +256,19 @@ function updateMetadata() {
     elements["edition-status"].textContent = Date.now() - timestamp(newest) > 7 * day
       ? "Las últimas noticias de esta edición pueden estar desactualizadas." : "";
   }
-  elements["source-list"].replaceChildren(...edition.sources.map(source => {
-    const row = node("li");
-    row.append(anchor(source.name, source.url));
-    return row;
-  }));
+  if (updateSources) {
+    elements["source-list"].replaceChildren(...edition.sources.map(source => {
+      const row = node("li");
+      row.append(anchor(source.name, source.url));
+      return row;
+    }));
+  }
   const report = byId("report-link");
   report.hidden = !edition.reportUrl;
   if (edition.reportUrl) report.href = edition.reportUrl;
 }
 
-function applyEdition(candidate) {
+function applyEdition(candidate, anchorUrl) {
   const changed = candidate.key !== activeReadingKey;
   edition = candidate.data;
   sources = candidate.sources;
@@ -230,7 +288,7 @@ function applyEdition(candidate) {
   const eventCategories = [...new Set((edition.events ?? []).map(event => event.category))].sort((a, b) => a.localeCompare(b, "es-AR"));
   setOptions(elements["agenda-category"], eventCategories.map(category => [category, category]));
   elements["agenda-filters"].hidden = !eventCategories.length;
-  renderArticles();
+  renderArticles(anchorUrl);
   renderAgenda();
 }
 
@@ -242,20 +300,31 @@ async function loadEdition() {
     elements.empty.hidden = true;
     elements.list.setAttribute("aria-busy", "true");
   }
+  let timeout;
   try {
+    let signal;
+    if (typeof AbortSignal.timeout === "function") {
+      signal = AbortSignal.timeout(8000);
+    } else {
+      const controller = new AbortController();
+      signal = controller.signal;
+      timeout = setTimeout(() => controller.abort(), 8000);
+    }
     const response = await fetch(new URL("../news.json", import.meta.url), {
-      cache: "no-cache", signal: AbortSignal.timeout(8000),
+      cache: "no-cache", signal,
     });
     if (!response.ok) throw new Error("Edition request failed");
     const payload = await response.text();
     if (payload === lastPayload) {
+      lastSuccessfulLoad = Date.now();
       pendingEdition = undefined;
       elements["new-edition"].hidden = true;
-      updateMetadata();
+      updateMetadata(!phone.matches);
       return;
     }
     const data = JSON.parse(payload);
     const candidate = { data, sources: verifyEdition(data), payload, key: readingKey(data) };
+    lastSuccessfulLoad = Date.now();
     if (edition && (edition.articles.length || edition.events?.length) && candidate.key !== activeReadingKey) {
       pendingEdition = candidate;
       elements["new-edition"].hidden = false;
@@ -270,21 +339,42 @@ async function loadEdition() {
       ? "Sin conexión · Mostrando la edición disponible" : "Edición no disponible";
     if (!edition) showEmpty("No se pudo cargar la edición. Volvé a intentar.", "Reintentar");
   } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
     loading = false;
   }
 }
 
 elements["new-edition"].addEventListener("click", () => {
   if (!pendingEdition) return;
-  visibleCount = PAGE_SIZE;
-  applyEdition(pendingEdition);
+  const position = readingPosition();
+  if (!position) visibleCount = PAGE_SIZE;
+  applyEdition(pendingEdition, position?.href);
+  if (position) {
+    const card = [...elements.list.children].find(story => titleLink(story).href === position.href);
+    if (card) {
+      window.scrollBy(0, card.getBoundingClientRect().top - position.top);
+      titleLink(card).focus({ preventScroll: true });
+      return;
+    }
+  }
   (Object.hasOwn(labels, currentSection) ? elements.noticias : byId(currentSection)).focus({ preventScroll: true });
 });
 
-elements.filters.addEventListener("submit", event => event.preventDefault());
+elements.filters.addEventListener("submit", event => {
+  event.preventDefault();
+  if (phone.matches && document.activeElement === elements.search) elements.search.blur();
+});
+elements.search.addEventListener("focus", () => document.body.classList.add("search-active"));
+elements.search.addEventListener("blur", () => document.body.classList.remove("search-active"));
 elements.filters.addEventListener("input", () => {
   visibleCount = PAGE_SIZE;
   renderArticles();
+});
+elements["clear-filters"].addEventListener("click", () => {
+  elements.filters.reset();
+  visibleCount = PAGE_SIZE;
+  renderArticles();
+  elements.noticias.focus({ preventScroll: true });
 });
 elements.recover.addEventListener("click", () => {
   if (!edition || !edition.articles.length) {
@@ -328,6 +418,9 @@ elements.download.addEventListener("click", () => {
 });
 
 window.addEventListener("online", loadEdition);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) void loadEdition(); });
-setInterval(() => { if (!document.hidden) void loadEdition(); }, 5 * 60 * 1000);
+function loadVisibleEdition() {
+  if (!document.hidden && (!phone.matches || Date.now() - lastSuccessfulLoad >= 30_000)) void loadEdition();
+}
+document.addEventListener("visibilitychange", loadVisibleEdition);
+setInterval(loadVisibleEdition, 5 * 60 * 1000);
 void loadEdition();

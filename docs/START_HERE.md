@@ -12,4 +12,4 @@ Desde el código fuente, el acceso directo está en `scripts/`. También podés 
 
 Para correr las verificaciones en Windows, instalá Node.js 24 y ejecutá `python scripts/readiness.py` desde el código fuente. Los resultados quedan en `.preview/readiness/<run>/report.json`. [Verificación y despliegue](https://github.com/LGblissed/casares-news-revival#verify)
 
-Para activar producción en el repositorio existente, ejecutá `.\scripts\Activate-Production.ps1` desde tu PowerShell personal con Git y GitHub CLI autenticado como **LGblissed**. Espera el CI, la primera actualización LIVE y un ciclo automático posterior. Los enlaces quedan en `.preview/production-*/result.json`. Los cambios siguientes publicados en `main` siguen el flujo automático de CI y despliegue.
+Para publicar la revisión móvil en el repositorio existente, ejecutá `.\scripts\Activate-Production.ps1` desde tu PowerShell personal con Git, Python y GitHub CLI autenticado como **LGblissed**. El script espera el CI y verifica la edición pública. Podés consultar un ciclo automático después con `.\scripts\Activate-Production.ps1 -CheckSchedule`. Los enlaces quedan en `.preview/production-*/result.json`.

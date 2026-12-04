@@ -34,16 +34,13 @@
     if (icon) icon.textContent = theme === "dark" ? "☀" : "☾";
   }
 
-  function bind() {
+  document.addEventListener("click", function (event) {
     const button = document.getElementById("theme");
-    if (!button) return;
-    button.addEventListener("click", function () {
-      manual = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
-      apply();
-      persist(manual);
-    });
+    if (!button || !button.contains(event.target)) return;
+    manual = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
     apply();
-  }
+    persist(manual);
+  });
 
   apply();
   if (system && typeof system.addEventListener === "function") system.addEventListener("change", apply);
@@ -52,7 +49,7 @@
     document.addEventListener("readystatechange", function parsed() {
       if (document.readyState === "loading") return;
       document.removeEventListener("readystatechange", parsed);
-      bind();
+      apply();
     });
-  } else bind();
+  }
 }());

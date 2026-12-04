@@ -1,11 +1,11 @@
 [CmdletBinding()]
-param([ValidateRange(35, 180)][int]$ScheduleTimeoutMinutes = 95)
+param([switch]$CheckSchedule)
 
 $ErrorActionPreference = 'Stop'
 $repo = 'LGblissed/casares-news-revival'
 $repoUrl = "https://github.com/$repo"
 $web = 'https://lgblissed.github.io/casares-news-revival/'
-$baseline = '4d44dbc0a877908e6de0029f08ce6a59f0299005'
+$baseline = '7dd64ddd6962e670dada6b5a394d95d93489c57e'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $job = Join-Path $root ('.preview/production-' + [Guid]::NewGuid().ToString('N'))
 $checkout = Join-Path $job 'checkout'
@@ -28,7 +28,7 @@ function Find-Run([string]$workflow, [string]$event, [int]$minutes, [string]$cre
     $until = [DateTimeOffset]::UtcNow.AddMinutes($minutes)
     $query = @('run', 'list', '--repo', $repo, '--workflow', $workflow, '--event', $event, '--branch', 'main',
         '--json', 'databaseId,headSha,url,displayTitle,createdAt', '--limit', '40')
-    if ($event -eq 'push') { $query += @('--commit', $result.commit) }
+    $query += @('--commit', $result.commit)
     do {
         $runs = (Run gh $query) | ConvertFrom-Json
         $match = $runs | Where-Object {
@@ -48,7 +48,7 @@ function Wait-Run([string]$key, [string]$id) {
     $until = [DateTimeOffset]::UtcNow.AddMinutes(28)
     do {
         $run = Api "repos/$repo/actions/runs/$id"
-        if ($key -eq 'ci' -and $run.head_sha -ne $result.commit) { throw 'CI is running a different commit.' }
+        if ($run.head_sha -ne $result.commit) { throw "$key is running a different commit." }
         if ($run.status -eq 'completed') {
             $result[$key].conclusion = $run.conclusion
             Save-Result
@@ -60,12 +60,17 @@ function Wait-Run([string]$key, [string]$id) {
     throw "$key is still running after 28 minutes."
 }
 
-function Check-Production {
-    $until = [DateTimeOffset]::UtcNow.AddMinutes(5)
+function Get-PublicEdition {
+    return Invoke-RestMethod -Uri "${web}news.json" -Headers @{ 'Cache-Control' = 'no-cache' } -TimeoutSec 15
+}
+
+function Check-Production([int]$minutes) {
+    $until = [DateTimeOffset]::UtcNow.AddMinutes($minutes)
+    Write-Host "Checking the public edition at $web for $($result.commit)."
     do {
         try {
             $page = Invoke-WebRequest -Uri $web -TimeoutSec 15 -UseBasicParsing
-            $snapshot = Invoke-RestMethod -Uri "${web}news.json" -Headers @{ 'Cache-Control' = 'no-cache' } -TimeoutSec 15
+            $snapshot = Get-PublicEdition
             $live = @($snapshot.articles | Where-Object { $_.source -eq 'municipalidad' -and $_.via -ne $_.url })
             if ($page.StatusCode -eq 200 -and $page.Content -match 'Casares News' -and
                 $snapshot.deployment.commit -eq $result.commit -and $snapshot.deployment.hasLive -and
@@ -76,14 +81,53 @@ function Check-Production {
                 return
             }
         } catch { Write-Verbose $_.Exception.Message }
-        Start-Sleep -Seconds 12
+        if ([DateTimeOffset]::UtcNow -lt $until) { Start-Sleep -Seconds 12 }
     } while ([DateTimeOffset]::UtcNow -lt $until)
     throw 'Pages has not served the verified revision with acquired municipal links.'
 }
 
+function Check-ScheduledRun([DateTimeOffset]$afterCi) {
+    $query = "repos/$repo/actions/workflows/pages.yml/runs?event=schedule&branch=main&head_sha=$($result.commit)&per_page=10"
+    $runs = (Api $query).workflow_runs
+    $result.schedule = [ordered]@{ url = $null; conclusion = 'pending' }
+    foreach ($run in $runs) {
+        if ($run.head_sha -ne $result.commit -or $run.event -ne 'schedule' -or
+            [DateTimeOffset]$run.created_at -lt $afterCi) { continue }
+        if (!$result.schedule.url) {
+            $result.schedule.url = $run.html_url
+            $result.schedule.conclusion = if ($run.status -eq 'completed') { $run.conclusion } else { $run.status }
+            if ($result.schedule.conclusion -eq 'success') { $result.schedule.conclusion = 'collection-unverified' }
+        }
+        if ($run.conclusion -ne 'success') { continue }
+        $jobs = (Api "repos/$repo/actions/runs/$($run.id)/attempts/$($run.run_attempt)/jobs").jobs
+        $collector = $jobs | Where-Object {
+            $_.name -eq 'prepare' -and $_.conclusion -eq 'success' -and
+            ($_.steps | Where-Object { $_.name -eq 'Collect, persist and compare public editions' -and $_.conclusion -eq 'success' })
+        } | Select-Object -First 1
+        if ($collector) {
+            $result.schedule = [ordered]@{ url = $run.html_url; conclusion = 'success' }
+            Write-Host "Automatic collection verified: $($run.html_url)"
+            return
+        }
+    }
+    Write-Host "Automatic collection: $($result.schedule.conclusion). Use -CheckSchedule again after GitHub runs it."
+    if ($result.schedule.url) { Write-Host $result.schedule.url }
+}
+
+function Check-Checkpoint {
+    $checkpoint = (Api "repos/$repo/git/ref/heads/casares-state").object.sha
+    if ($checkpoint -notmatch '^[a-f0-9]{40}$') { throw 'GitHub did not confirm the production checkpoint.' }
+    $files = @(Api "repos/$repo/contents?ref=$checkpoint")
+    if ($files.Count -ne 1 -or $files[0].path -ne 'state.json') {
+        throw 'The production checkpoint should contain only state.json.'
+    }
+    $result.checkpoint = $checkpoint
+}
+
 $null = New-Item -ItemType Directory -Path $job
 try {
-    $null = Get-Command git, gh, python
+    $null = Get-Command gh
+    if (!$CheckSchedule) { $null = Get-Command git, python }
     if (($env:GH_HOST -and $env:GH_HOST -ne 'github.com') -or $env:GIT_DIR -or $env:GIT_WORK_TREE -or $env:GIT_INDEX_FILE) {
         throw 'Use personal PowerShell without repository or host overrides.'
     }
@@ -94,75 +138,77 @@ try {
         $target.default_branch -ne 'main' -or $target.private -or $target.archived -or $target.disabled -or $pages.build_type -ne 'workflow') {
         throw 'The expected existing public repository, Pages workflow and LGblissed session are required.'
     }
+    if ($CheckSchedule) {
+        $result.commit = (Api "repos/$repo/git/ref/heads/main").object.sha
+        if ($result.commit -notmatch '^[a-f0-9]{40}$') { throw 'Cannot identify the current main revision.' }
+        $runs = Api "repos/$repo/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$($result.commit)&per_page=1"
+        $ci = $runs.workflow_runs | Select-Object -First 1
+        if (!$ci -or $ci.head_sha -ne $result.commit) { Write-Host 'CI for the current main revision is pending.'; return }
+        $result.ci = [ordered]@{ url = $ci.html_url; conclusion = $ci.conclusion }
+        if ($ci.status -ne 'completed') { Write-Host "CI on main is $($ci.status)."; return }
+        if ($ci.conclusion -ne 'success') { throw "CI finished with $($ci.conclusion). See $($ci.html_url)." }
+        Check-Production 0
+        Check-Checkpoint
+        Check-ScheduledRun ([DateTimeOffset]$ci.updated_at)
+        return
+    }
     Run git @('clone', '--single-branch', '--branch', 'main', '--no-tags', '-c', 'core.autocrlf=false', "$repoUrl.git", $checkout)
     Run git @('-C', $checkout, 'merge-base', '--is-ancestor', $baseline, 'HEAD')
-    $paths = @('CHANGELOG.md', 'README.md', 'docs/SOURCE-REGISTRY.md', 'scripts/Activate-Production.ps1',
-        'scripts/production.py', 'site/index.html', 'site/assets/app.mjs', 'site/assets/style.css', 'site/assets/theme.js',
-        'tests/browser.mjs', 'tests/site.test.mjs', 'tests/test_production.py')
-    $removed = @('scripts/weather.py', 'site/assets/weather.mjs')
+    $paths = @('README.md', 'docs/START_HERE.md', 'scripts/Activate-Production.ps1', 'site/index.html',
+        'site/assets/app.mjs', 'site/assets/style.css', 'site/assets/theme.js', 'tests/browser.mjs')
     $changed = @()
-    foreach ($path in ($paths + $removed)) {
+    foreach ($path in $paths) {
         $source = Join-Path $root $path
         $destination = Join-Path $checkout $path
-        if ($path -in $removed -and !(Test-Path -LiteralPath $destination)) { continue }
+        if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing local release file: $path." }
         if ((Test-Path -LiteralPath $source -PathType Leaf) -and (Test-Path -LiteralPath $destination -PathType Leaf) -and
             (Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $destination).Hash) { continue }
         if (Run git @('-C', $checkout, 'diff', '--name-only', $baseline, 'HEAD', '--', $path)) {
             throw "A different edit to $path is already on main."
         }
-        if ($path -in $removed) { Remove-Item -LiteralPath $destination }
-        else { Copy-Item -LiteralPath $source -Destination $destination }
+        Copy-Item -LiteralPath $source -Destination $destination
         $changed += $path
     }
     if ($changed.Count -gt 0) {
         Run git (@('-C', $checkout, '-c', 'core.autocrlf=false', 'add', '--') + $changed)
         $staged = Run git @('-C', $checkout, 'diff', '--cached', '--name-only')
-        if ($staged | Where-Object { $_ -cnotin ($paths + $removed) }) { throw 'Unexpected change staged.' }
+        if ($staged | Where-Object { $_ -cnotin $paths }) { throw 'Unexpected change staged.' }
         & (Join-Path $checkout 'scripts/Publish-Preview.ps1') -AuditOnly
         $hooks = Join-Path $job 'no-hooks'
         $null = New-Item -ItemType Directory -Path $hooks
         $email = "$($user.id)+LGblissed@users.noreply.github.com"
         Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'user.name=LGblissed',
-            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Remove weather integration and fix the mobile theme switch')
+            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Refine the mobile experience and resume publication without waiting for cron')
         Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'push.followTags=false',
             '-c', 'credential.https://github.com.helper=', '-c', 'credential.https://github.com.helper=!gh auth git-credential',
             'push', "$repoUrl.git", 'HEAD:refs/heads/main')
     }
     $result.commit = Run git @('-C', $checkout, 'rev-parse', 'HEAD')
     Save-Result
+    Write-Host "Checking CI for $($result.commit)."
     $ciId = Find-Run 'ci.yml' 'push' 5
-    $null = Wait-Run 'ci' $ciId
+    $ciRun = Wait-Run 'ci' $ciId
     if ((Api "repos/$repo/git/ref/heads/main").object.sha -ne $result.commit) {
         throw 'Main changed during CI. Run again against the verified commit.'
     }
     $variables = Api "repos/$repo/actions/variables"
-    if (!($variables.variables | Where-Object { $_.name -eq 'CASARES_LIVE' -and $_.value -eq 'true' })) {
+    $activating = !($variables.variables | Where-Object { $_.name -eq 'CASARES_LIVE' -and $_.value -eq 'true' })
+    if ($activating) {
         Run gh @('variable', 'set', 'CASARES_LIVE', '--body', 'true', '--repo', $repo)
     }
-    $started = [DateTimeOffset]::UtcNow.AddSeconds(-2).ToString('o')
-    $url = (Run gh @('workflow', 'run', 'pages.yml', '--repo', $repo, '--ref', 'main', '-f', 'mode=live')) -join "`n"
-    if ($url -match '/actions/runs/(\d+)') { $liveId = $Matches[1] }
-    else { $liveId = Find-Run 'pages.yml' 'workflow_dispatch' 5 $started }
-    $liveRun = Wait-Run 'live' $liveId
-    Check-Production
-
-    Write-Host "Waiting for the next automatic news run, up to $ScheduleTimeoutMinutes minutes."
-    $scheduledId = Find-Run 'pages.yml' 'schedule' $ScheduleTimeoutMinutes $liveRun.updated_at
-    $scheduledRun = Wait-Run 'schedule' $scheduledId
-    $scheduledJobs = (Api "repos/$repo/actions/runs/$scheduledId/jobs").jobs
-    if ($scheduledRun.event -ne 'schedule' -or
-        !($scheduledJobs | Where-Object { $_.name -eq 'prepare' -and $_.conclusion -eq 'success' })) {
-        throw 'The scheduled run did not execute the production collection job.'
+    if ($activating) {
+        $started = [DateTimeOffset]::UtcNow.AddSeconds(-2).ToString('o')
+        $url = (Run gh @('workflow', 'run', 'pages.yml', '--repo', $repo, '--ref', 'main', '-f', 'mode=live')) -join "`n"
+        if ($url -match '/actions/runs/(\d+)') { $liveId = $Matches[1] }
+        else { $liveId = Find-Run 'pages.yml' 'workflow_dispatch' 5 $started }
+        $null = Wait-Run 'live' $liveId
+    } else {
+        Write-Host 'Production is enabled. The successful CI run triggers Pages automatically.'
     }
-    Check-Production
-    $checkpoint = (Api "repos/$repo/git/ref/heads/casares-state").object.sha
-    if ($checkpoint -notmatch '^[a-f0-9]{40}$') { throw 'GitHub did not confirm the production checkpoint.' }
-    $files = @(Api "repos/$repo/contents?ref=$checkpoint")
-    if ($files.Count -ne 1 -or $files[0].path -ne 'state.json') {
-        throw 'The production checkpoint should contain only state.json.'
-    }
-    $result.checkpoint = $checkpoint
-    Write-Host "Production and a later automatic news run verified at $web."
+    Check-Production 15
+    Check-Checkpoint
+    Save-Result
+    Check-ScheduledRun ([DateTimeOffset]$ciRun.updated_at)
 } catch {
     $result.error = ($_.Exception.Message -split '\r?\n')[0]
     throw
