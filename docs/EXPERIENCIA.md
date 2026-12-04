@@ -1,6 +1,6 @@
 # Casares News · Integración visual final
 
-4 de diciembre de 2026. Pages sigue en `e4236ae6d409b6a7ff5deacd8822b902de23ce0b` según el último despliegue confirmado. `main` quedó en `7fd176016b779a7f598faccfb6710dbc5d3326b2` después de corregir el peso móvil. Ese CI aprobó el presupuesto móvil y detectó que Escape dejaba abierta la búsqueda de escritorio. La corrección incremental parte de ese commit. [CI de la búsqueda](https://github.com/LGblissed/casares-news-revival/actions/runs/47374435201/job/145185661891) · [Último LIVE confirmado](https://github.com/LGblissed/casares-news-revival/actions/runs/47366878573)
+4 de diciembre de 2026. La revisión `754af43f174648f17a6026a0d1c7b6d2a5463f4f`, con el cierre de la búsqueda por Escape, aprobó CI y quedó verificada en Pages. Una corrida manual posterior informó un incidente persistente de Ruta5 después de comprobar que no había una nueva edición para publicar. [CI de la revisión](https://github.com/LGblissed/casares-news-revival/actions/runs/47379307362) · [Verificación de Pages](https://github.com/LGblissed/casares-news-revival/actions/runs/47379578651/job/145203867771) · [Consulta posterior](https://github.com/LGblissed/casares-news-revival/actions/runs/47379588564/job/145204070962)
 
 ## Escritorio
 
@@ -37,4 +37,4 @@ Remove-Item Env:CASARES_BASELINE_SITE
 
 La comparación puede ejecutarse sin `CASARES_BASELINE_SITE` si no está disponible ese checkout. El navegador registra resultados y capturas en `.preview/screenshots/` o en el directorio indicado por el verificador. GitHub Actions conserva `browser-evidence` si alguna prueba falla.
 
-Después de la aprobación, ejecutar `.\scripts\Activate-Production.ps1` desde `revival-2026`. El publicador usa una clonación limpia de `main`, compara las rutas contra `7fd1760`, audita los archivos y espera el CI del commit antes de verificar la edición pública. Un cambio ajeno en una ruta afectada requiere conservar y conciliar ambos cambios.
+Para una publicación futura autorizada, ejecutar `.\scripts\Activate-Production.ps1` desde `revival-2026`. El publicador usa una clonación limpia de `main`, audita los archivos y espera el CI del commit. Informa por separado la revisión verificada en Pages y los incidentes de adquisición de una corrida manual.

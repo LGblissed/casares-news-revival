@@ -29,6 +29,22 @@ def feed(*entries):
 
 
 class TerritorialTests(TestCase):
+    def test_facilities_need_specific_evidence_and_respect_homonyms(self):
+        examples = (
+            ("Apertura de temporada del balneario en San Esteban", "", "include"),
+            ("El balneario de San Esteban abre la temporada", "La actividad es en Punilla, provincia de Córdoba.", "exclude"),
+            ("Fiesta en San Esteban", "", "uncertain"),
+            ("El Club Deportivo despidió el año en Depor 5", "Cierre de patín.", "include"),
+            ("El Club Deportivo realizó el cierre anual de patín", "", "uncertain"),
+            ("El Club Deportivo actuó en Depor 5", "La muestra tuvo lugar en Junín.", "exclude"),
+            ("Acto oficial en la Escuela Técnica N° 1", "", "uncertain"),
+            ("Acto oficial en la Escuela Técnica N° 1", "La sede fue en Junín.", "exclude"),
+            ("La final del fútbol local se disputará en la cancha de Agropecuario", "Final de la Liga Casarense.", "include"),
+        )
+        for title, lead, verdict in examples:
+            with self.subTest(title=title, lead=lead):
+                self.assertEqual(territorial.assess(SOURCE, title, [], lead)["verdict"], verdict)
+
     def test_verified_gazetteer_and_ambiguous_names(self):
         registry = json.loads((DATA / "territory.json").read_text(encoding="utf-8"))
         by_id = {entry["id"]: entry for entry in registry["entities"]}
@@ -186,7 +202,7 @@ class TerritorialTests(TestCase):
         self.assertEqual(first["observations"][rejected]["decision"]["verdict"], "exclude")
         unaffected = collector_policy({**source, "localScope": None})
 
-        def revised(_source, title, _tags, _description=""):
+        def revised(_source, title, _tags, _description="", **kwargs):
             if "Junín" in title:
                 return territorial.evidence("include", "participation", ["test:corrected"])
             return territorial.evidence("exclude", "external", ["test:withdrawn"])

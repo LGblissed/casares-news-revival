@@ -1,10 +1,15 @@
 """Exercise the autonomous flow with controlled publisher responses."""
 
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
+import subprocess
 import unittest
+from unittest.mock import patch
+from uuid import uuid4
 
-from edition import SourceError, collect, parse_events, public_edition, read_json, seed_state
+from edition import SourceError, collect, parse_events, public_edition, read_json, retry_time, seed_state, write_json
+from scripts import production
 from scripts.production import prepare, public_hash, validate_snapshot
 
 
@@ -54,12 +59,14 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(edition["articles"][0]["title"], "Registro de oposicion: obra en calle Salta")
         self.assertNotIn("description", edition["articles"][0])
         validate_snapshot(edition)
+        self.assertEqual(state["edition"], self.baseline)
         self.calls.clear()
         later = NOW + timedelta(minutes=30)
         updated, unchanged, _, _ = self.cycle(later, state, edition)
         self.assertIsNone(unchanged)
         self.assertEqual(self.calls, [])
-        self.assertEqual(updated, state)
+        self.assertEqual(updated["collectors"], state["collectors"])
+        self.assertEqual(updated["lastVerifiedPublication"]["digest"], public_hash(edition))
         due = NOW + timedelta(hours=3)
         updated, unchanged, _, _ = self.cycle(due, updated, edition)
         self.assertIsNone(unchanged)
@@ -70,6 +77,7 @@ class ProductionTests(unittest.TestCase):
 
     def test_missing_checkpoint_recovers_published_records_and_outage_never_degrades(self):
         state, edition, _, _ = self.cycle(NOW, {}, self.baseline)
+        state, _, _, _ = self.cycle(NOW, state, edition, live=False)
         early, empty, _, _ = self.cycle(NOW, {}, None)
         self.assertIsNone(empty)
         self.assertIsNone(early["edition"])
@@ -95,6 +103,149 @@ class ProductionTests(unittest.TestCase):
         next_states = collect([source], first, later, self.request(), scheduled=True)
         self.assertEqual(self.calls, [source["feed"]])
         self.assertEqual(next_states[source["id"]]["status"], "unchanged")
+
+    def test_schedule_waits_for_strict_interval_and_keeps_backoff(self):
+        source = {**next(source for source in self.sources if source["id"] == "municipalidad"), "minutes": 30}
+        key = source["id"]
+        clock = NOW
+        waits = []
+        def read_clock():
+            return clock
+        def wait(seconds):
+            nonlocal clock
+            waits.append(seconds)
+            clock += timedelta(seconds=seconds)
+        def tick(state, request=None):
+            return collect([source], state, clock, request or self.request(), scheduled=True, clock=read_clock, wait=wait)
+
+        first = tick(seed_state([source], {"articles": []}))
+        self.calls.clear()
+        clock = NOW + timedelta(minutes=29, seconds=54, milliseconds=500)
+        second = tick(first)
+        self.assertEqual(waits, [5.5])
+        self.assertEqual(second[key]["lastAttempt"], (NOW + timedelta(minutes=30)).isoformat())
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(tick(second), second)
+        self.assertEqual(len(self.calls), 1)
+
+        # A long shift skips the current slot; a later invocation recovers without resetting the interval.
+        clock += timedelta(minutes=28)
+        self.assertEqual(tick(second), second)
+        clock += timedelta(minutes=32)
+        failure = tick(second, self.request(news_ok=False))
+        attempts = len(self.calls)
+        clock += timedelta(minutes=59, seconds=55)
+        self.assertEqual(tick(failure), failure)
+        self.assertEqual(waits, [5.5])
+        self.assertEqual(len(self.calls), attempts)
+        clock += timedelta(seconds=5)
+        resumed = tick(failure)
+        self.assertEqual(resumed[key]["status"], "unchanged")
+
+    def test_retry_after_is_not_truncated_or_discarded_after_policy_change(self):
+        wait_until = datetime.fromisoformat(retry_time("172800"))
+        self.assertGreater(wait_until, datetime.now(timezone.utc) + timedelta(hours=47))
+        source = next(source for source in self.sources if source["id"] == "municipalidad")
+        state = seed_state([source], {"articles": []})
+        state[source["id"]].update(lastAttempt=NOW.isoformat(), lastPolicy="obsolete", retryAfter=(NOW + timedelta(days=2)).isoformat())
+        self.assertEqual(collect([source], state, NOW + timedelta(days=1), self.request(), scheduled=True), state)
+        self.assertEqual(self.calls, [])
+
+    def test_general_outage_keeps_previous_publication_and_marks_acquisition_failed(self):
+        state, edition, _, _ = self.cycle(NOW, {}, self.baseline)
+        next_state, pending, _, lines = self.cycle(NOW + timedelta(hours=3), state, edition, news_ok=False)
+        outcome = json.loads(next(line.partition(": ")[2] for line in lines if line.startswith("Casares outcome: ")))
+        self.assertIsNone(pending)
+        self.assertEqual(outcome["publication"], "verified")
+        self.assertEqual(outcome["acquisition"], "failed")
+        self.assertEqual(next_state["edition"], edition)
+
+    def test_verified_noop_retains_and_reports_an_isolated_ruta5_incident(self):
+        state, edition, _, _ = self.cycle(NOW, {}, self.baseline)
+        ruta = next(source for source in read_json(DATA / "sources.json") if source["id"] == "ruta5")
+        self.sources = [ruta if source["id"] == "ruta5" else source for source in self.sources]
+        state["collectors"]["ruta5"] = {"articles": [], "status": "invalid", "lastSuccess": None,
+                                       "failures": 2, "lastAttempt": (NOW - timedelta(hours=3)).isoformat()}
+        def request(url, **_kwargs):
+            return (404, {}, b"") if url.endswith("robots.txt") else (200, {}, b"<title>Layout changed</title>")
+        next_state, artifact, alerts, lines = prepare(self.sources, self.seed, self.agenda, state, edition,
+                                                      NOW + timedelta(minutes=30), COMMIT, live=True, request=request)
+        outcome = json.loads(next(line.partition(": ")[2] for line in lines if line.startswith("Casares outcome: ")))
+        self.assertIsNone(artifact)
+        self.assertEqual(outcome["publication"], "verified")
+        self.assertEqual(outcome["digest"], edition["deployment"]["digest"])
+        self.assertEqual(outcome["acquisition"], "degraded")
+        self.assertEqual(outcome["degradedSources"], ["ruta5"])
+        self.assertEqual(alerts, {"ruta5"})
+        self.assertEqual(next_state["edition"], edition)
+
+    def test_checkpoint_failure_stops_workflow_before_publication_output(self):
+        with patch("sys.argv", ["production.py", "code", "--commit", COMMIT]), \
+             patch.object(production, "load_checkpoint", return_value=("parent", {})), \
+             patch.object(production, "fetch_public", return_value=self.baseline), \
+             patch.object(production, "prepare", return_value=({"version": 1}, None, set(), [])), \
+             patch.object(production, "save_checkpoint", side_effect=RuntimeError("fixture write conflict")), \
+             patch.object(production, "github_outputs") as outputs:
+            with self.assertRaisesRegex(RuntimeError, "fixture write conflict"):
+                production.main()
+            outputs.assert_not_called()
+
+    def test_malformed_checkpoint_fails_closed(self):
+        with patch.object(production, "git", side_effect=["remote", "", "sha", '{"version":1,"collectors":[]}']) as git:
+            with self.assertRaisesRegex(ValueError, "invalid durable checkpoint"):
+                production.load_checkpoint()
+            self.assertEqual(git.call_count, 4)
+
+    def test_interrupted_local_write_keeps_the_previous_file(self):
+        path = DATA.parent / ".cache" / f"checkpoint-{uuid4().hex}" / "state.json"
+        try:
+            old = {"version": 1, "articles": ["verified"]}
+            write_json(path, old)
+            with patch.object(Path, "replace", side_effect=OSError("fixture interrupted write")):
+                with self.assertRaisesRegex(OSError, "interrupted write"):
+                    write_json(path, {"version": 1, "articles": ["incomplete"]})
+            self.assertEqual(read_json(path), old)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+        finally:
+            path.unlink(missing_ok=True)
+            path.parent.rmdir()
+
+    def test_checkpoint_concurrent_write_conflict_has_no_forced_retry(self):
+        rejection = subprocess.CalledProcessError(1, "fixture push", stderr=b"non-fast-forward")
+        with patch.object(production, "git", side_effect=["blob", "tree", "new", rejection]) as git:
+            with self.assertRaises(subprocess.CalledProcessError):
+                production.save_checkpoint("previous", {"version": 1})
+            calls = [call.args for call in git.call_args_list]
+            self.assertIn("-p", calls[2])
+            self.assertIn("previous", calls[2])
+            self.assertEqual(calls[3], ("-c", "push.followTags=false", "push", "origin", "new:" + production.STATE_REF))
+
+    def test_public_probe_requires_verified_content_not_just_matching_identity(self):
+        _, edition, _, _ = self.cycle(NOW, {}, self.baseline)
+        expected = edition["deployment"]["digest"]
+        altered = {**edition, "articles": [{**edition["articles"][0], "title": "Tampered title"}, *edition["articles"][1:]]}
+        with patch.object(production, "fetch", side_effect=[(200, {}, b""), (200, {}, json.dumps(altered).encode())]):
+            with self.assertRaisesRegex(ValueError, "integrity"):
+                production.fetch_public()
+        with patch.object(production, "fetch", return_value=(200, {}, b"<title>Casares News</title>")), \
+             patch.object(production, "fetch_public", return_value=edition), \
+             patch.object(production.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "expected site"):
+                production.verify_public(COMMIT, "d" * 64)
+            production.verify_public(COMMIT, expected)
+
+    def test_older_checkpoint_does_not_overwrite_delivered_correction(self):
+        state, edition, _, _ = self.cycle(NOW, {}, self.baseline)
+        older = state["collectors"]["municipalidad"]
+        older["lastAttempt"] = (NOW - timedelta(hours=1)).isoformat()
+        delivered = {**edition, "articles": [{**edition["articles"][0], "title": "Título corregido en el original"},
+                                            *edition["articles"][1:]]}
+        delivered["deployment"] = {**edition["deployment"], "digest": public_hash(delivered)}
+        restored, candidate, _, _ = self.cycle(NOW, state, delivered, live=False)
+        self.assertIsNone(candidate)
+        self.assertEqual(restored["collectors"]["municipalidad"]["articles"][0]["title"], delivered["articles"][0]["title"])
+        _, candidate, _, _ = self.cycle(NOW + timedelta(hours=3), restored, delivered)
+        self.assertIsNone(candidate)
 
     def test_cultural_cards_require_explicit_valid_date_and_same_origin(self):
         source = next(source for source in self.sources if source["id"] == "sociedad-israelita")

@@ -1,0 +1,26 @@
+{
+  "window": ["2026-11-20", "2026-12-04"],
+  "selection": "Public editorials and original datelines reviewed independently of captured feed candidates. Calibration prompted the changes; evaluation adds other publications, including one missing from the captured feed.",
+  "records": [
+    {"set":"calibration","source":"casares-hoy","eligible":true,"date":"2026-11-30","event":"balneario","url":"https://casareshoy.com.ar/gonzalo-urquijo-el-14-de-diciembre-damos-inicio-a-la-temporada-del-balneario-en-san-esteban/"},
+    {"set":"calibration","source":"casares-hoy","eligible":true,"date":"2026-12-01","event":"patin","url":"https://casareshoy.com.ar/el-club-deportivo-realizo-el-cierre-anual-de-su-escuela-de-patin/"},
+    {"set":"calibration","source":"casares-multimedios","eligible":true,"date":"2026-11-20","event":"escuela-tecnica","url":"https://casaresmultimedios.com/dia-de-la-soberania-nacional-se-realizo-el-acto-oficial-en-la-escuela-tecnica/"},
+    {"set":"calibration","source":"ruta5","eligible":true,"date":"2026-12-04","event":"inscripciones","url":"https://noticiasruta5.com/nota/8173/inscripciones-para-las-carreras-del-instituto-superior-de-formacion-docente/"},
+    {"set":"evaluation","source":"casares-hoy","eligible":true,"date":"2026-12-03","event":"inscripciones","url":"https://casareshoy.com.ar/abren-las-inscripciones-para-las-carreras-del-instituto-superior-de-formacion-docente-y-tecnica/"},
+    {"set":"evaluation","source":"casares-hoy","eligible":true,"date":"2026-12-03","event":"accudi","url":"https://casareshoy.com.ar/accudi-realizara-un-taller-navideno-gratuito-para-ninos-y-ninas/"},
+    {"set":"evaluation","source":"casares-hoy","eligible":true,"date":"2026-12-02","event":"diplomatura","url":"https://casareshoy.com.ar/se-entregaron-certificados-de-la-diplomatura-de-vinculacion-en-respuesta-multidisciplinaria-a-emergencias-y-desastres/"},
+    {"set":"evaluation","source":"casares-hoy","eligible":true,"date":"2026-12-01","event":"muna","url":"https://casareshoy.com.ar/muna-carlos-casares-realizo-un-balance-de-tres-anos-de-politicas-de-ninez-y-adolescencia/"},
+    {"set":"evaluation","source":"casares-hoy","eligible":true,"date":"2026-11-24","event":"final-agropecuario","url":"https://casareshoy.com.ar/la-final-del-futbol-local-se-disputara-en-la-cancha-de-agropecuario/"},
+    {"set":"evaluation","source":"casares-online","eligible":true,"date":"2026-12-03","event":"cec-801","url":"https://casaresonline.com.ar/entregaron-mochilas-y-una-notebook-a-alumnos-del-cec-n-o-801/"},
+    {"set":"evaluation","source":"casares-online","eligible":false,"url":"https://casaresonline.com.ar/la-justicia-ordeno-a-intendente-de-lincoln-a-explicar-que-hace-con-el-dinero-de-la-tasa-vial/"},
+    {"set":"evaluation","source":"casares-online","eligible":false,"url":"https://casaresonline.com.ar/diciembre-tendra-un-triple-fin-de-semana-largo/"},
+    {"set":"evaluation","source":"casares-multimedios","eligible":false,"url":"https://casaresmultimedios.com/luz-y-gas-el-gobierno-confirmo-que-uno-de-los-servicios-bajara-en-diciembre/"},
+    {"set":"evaluation","source":"portal-el-toro","eligible":true,"date":"2026-12-01","event":"cuenca-rio-salado","url":"https://portaleltoro.com/2026/politica/provincial/stadnik-participo-de-una-reunion-del-comite-de-cuenca-del-rio-salado/"},
+    {"set":"evaluation","source":"ruta5","eligible":true,"date":"2026-12-03","event":"accudi","url":"https://noticiasruta5.com/nota/8162/accudi-realizara-un-taller-navideno-gratuito-para-ninos-y-ninas/"},
+    {"set":"evaluation","source":"ruta5","eligible":true,"date":"2026-12-02","event":"diplomatura","url":"https://noticiasruta5.com/nota/8147/entregaron-certificados-de-la-diplomatura-en-respuesta-a-emergencias-y-desastres/"},
+    {"set":"evaluation","source":"ruta5","eligible":true,"date":"2026-12-01","event":"muna","url":"https://noticiasruta5.com/nota/8136/carlos-casares-evaluo-tres-anos-de-implementacion-del-programa-muna/"},
+    {"set":"evaluation","source":"ruta5","eligible":true,"date":"2026-11-30","event":"futbol-femenino","url":"https://noticiasruta5.com/nota/8129/el-futbol-femenino-casarense-vivio-una-noche-inolvidable-junto-a-la-seleccion/"},
+    {"set":"evaluation","source":"ruta5","eligible":true,"date":"2026-11-30","event":"talleres-cultura","url":"https://noticiasruta5.com/nota/8121/espacio-de-aprendizaje-exitoso-cierre-de-los-talleres-de-cultura-en-casares/"},
+    {"set":"evaluation","source":"ruta5","eligible":false,"url":"https://noticiasruta5.com/nota/8137/la-escuela-municipal-de-musica-abrio-la-inscripcion-para-los-talleres-de-verano/"}
+  ]
+}

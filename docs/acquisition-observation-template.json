@@ -1,0 +1,19 @@
+{
+  "mode": "production",
+  "commit": "",
+  "start": "",
+  "firstScheduledRun": "",
+  "windows": [
+    {
+      "source": "casares-hoy",
+      "channel": "https://casareshoy.com.ar/",
+      "from": "",
+      "until": "",
+      "reviewedAt": "",
+      "status": "unverified",
+      "reason": "",
+      "discoveryEvidenceComplete": false,
+      "notes": []
+    }
+  ]
+}

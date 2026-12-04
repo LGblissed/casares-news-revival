@@ -4,6 +4,7 @@
     "name": "CasaresHoy",
     "url": "https://casareshoy.com.ar/",
     "feed": "https://casareshoy.com.ar/feed/",
+    "recoveryFeed": "https://casareshoy.com.ar/category/deportes/feed/",
     "trailingSlash": true,
     "acceptance": "ACTIVE",
     "minutes": 30,

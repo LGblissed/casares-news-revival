@@ -1,0 +1,91 @@
+{
+  "mode": "fixture",
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "start": "2026-12-03T03:13:00Z",
+  "firstScheduledRun": "1",
+  "windows": [
+    {
+      "source": "ruta5",
+      "channel": "Originales del fixture",
+      "status": "reviewed",
+      "from": "2026-12-03T03:13:00Z",
+      "until": "2026-12-04T16:45:00Z",
+      "reviewedAt": "2026-12-04T16:45:00Z",
+      "discoveryEvidenceComplete": false,
+      "reason": "",
+      "notes": [
+        {
+          "url": "https://noticiasruta5.com/nota/8173/inscripciones-para-las-carreras-del-instituto-superior-de-formacion-docente/",
+          "published": "2026-12-04T14:44:00Z",
+          "event": "inscripciones"
+        },
+        {
+          "url": "https://noticiasruta5.com/nota/8162/accudi-realizara-un-taller-navideno-gratuito-para-ninos-y-ninas/",
+          "published": "2026-12-03",
+          "event": "accudi"
+        }
+      ]
+    },
+    {
+      "source": "casares-hoy",
+      "channel": "Originales del fixture",
+      "status": "reviewed",
+      "from": "2026-12-03T03:13:00Z",
+      "until": "2026-12-04T16:45:00Z",
+      "reviewedAt": "2026-12-04T16:45:00Z",
+      "discoveryEvidenceComplete": true,
+      "reason": "",
+      "notes": [
+        {
+          "url": "https://casareshoy.com.ar/abren-las-inscripciones-para-las-carreras-del-instituto-superior-de-formacion-docente-y-tecnica/",
+          "published": "2026-12-03",
+          "event": "inscripciones"
+        },
+        {
+          "url": "https://casareshoy.com.ar/accudi-realizara-un-taller-navideno-gratuito-para-ninos-y-ninas/",
+          "published": "2026-12-03",
+          "event": "accudi"
+        }
+      ]
+    },
+    {
+      "source": "casares-online",
+      "channel": "Originales del fixture",
+      "status": "reviewed",
+      "from": "2026-12-03T03:13:00Z",
+      "until": "2026-12-04T16:45:00Z",
+      "reviewedAt": "2026-12-04T16:45:00Z",
+      "discoveryEvidenceComplete": false,
+      "reason": "El ejemplo simula un hueco en los logs del medio.",
+      "notes": [
+        {
+          "url": "https://casaresonline.com.ar/entregaron-mochilas-y-una-notebook-a-alumnos-del-cec-n-o-801/",
+          "published": "2026-12-03",
+          "event": "cec-801"
+        }
+      ]
+    },
+    {
+      "source": "municipalidad",
+      "channel": "Originales del fixture",
+      "status": "reviewed",
+      "from": "2026-12-03T03:13:00Z",
+      "until": "2026-12-04T16:45:00Z",
+      "reviewedAt": "2026-12-04T16:45:00Z",
+      "discoveryEvidenceComplete": false,
+      "reason": "",
+      "notes": []
+    },
+    {
+      "source": "portal-el-toro",
+      "channel": "Originales del fixture",
+      "status": "unverified",
+      "from": "2026-12-03T03:13:00Z",
+      "until": "2026-12-04T16:45:00Z",
+      "reviewedAt": "2026-12-04T16:45:00Z",
+      "discoveryEvidenceComplete": false,
+      "reason": "Listado de ejemplo sin verificar.",
+      "notes": []
+    }
+  ]
+}

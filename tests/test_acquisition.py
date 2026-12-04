@@ -32,6 +32,43 @@ def feed(rows, extra=""):
 
 
 class AcquisitionTests(TestCase):
+    def test_ruta5_scoped_discovery_and_article_selection_from_empty_state(self):
+        ruta = next(source for source in SOURCES if source["id"] == "ruta5")
+        fixtures = ROOT / "tests/fixtures"
+        local = "https://noticiasruta5.com/nota/8173/inscripciones-para-las-carreras-del-instituto-superior-de-formacion-docente/"
+        regional = "https://noticiasruta5.com/nota/8137/la-escuela-municipal-de-musica-abrio-la-inscripcion-para-los-talleres-de-verano/"
+        for filename, expected_calls in (("ruta5-list.html", [local]), ("ruta5-changed.html", [local, regional])):
+            with self.subTest(listing=filename):
+                calls = []
+                def request(url, **kwargs):
+                    if url.endswith("robots.txt"):
+                        return 200, {}, b"User-agent: *\nDisallow: /beta/\n"
+                    if url == ruta["feed"]:
+                        return 200, {"ETag": '"listing"'}, (fixtures / filename).read_bytes()
+                    calls.append(url)
+                    return 200, {}, (fixtures / {local: "ruta5-8173.html", regional: "ruta5-nonlocal.html"}[url]).read_bytes()
+
+                result = refresh_source(ruta, {"articles": []}, NOW, request)
+                self.assertEqual(calls, expected_calls)
+                self.assertEqual([item["url"] for item in result["articles"]], [local])
+                self.assertEqual(result["articles"][0]["published"], "2026-12-04T14:44:00Z")
+                self.assertEqual(result["articles"][0]["category"], "Educación")
+                if filename == "ruta5-changed.html":
+                    rejected = result["observations"][regional]
+                    self.assertEqual(rejected["decision"]["verdict"], "exclude")
+                    self.assertEqual(rejected["article"]["published"], "2026-12-01")
+
+    def test_ruta5_explicit_empty_listing_is_distinct_from_broken_markup(self):
+        ruta = next(source for source in SOURCES if source["id"] == "ruta5")
+        def request_for(body):
+            return lambda url, **kwargs: (404, {}, b"") if url.endswith("/robots.txt") else (200, {}, body)
+        empty = (ROOT / "tests/fixtures/ruta5-empty.html").read_bytes()
+        result = refresh_source(ruta, {"articles": []}, NOW, request_for(empty))
+        self.assertEqual(result["status"], "unchanged")
+        self.assertEqual(result["sectionDetailRequests"], 0)
+        with self.assertRaisesRegex(SourceError, "no recognizable article cards"):
+            refresh_source(ruta, {"articles": []}, NOW, request_for(b"<title>Access denied</title>"))
+
     def test_sample_replays_through_full_production_cycle(self):
         seed = read_json(ROOT / "data/seed.json")
         agenda = read_json(ROOT / "data/agenda.json")

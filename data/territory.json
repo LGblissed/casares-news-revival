@@ -12,6 +12,10 @@
     "instituto80": "https://isfd80-bue.infd.edu.ar/sitio/cobertura-de-catedra/",
     "escuelas": "https://casares.gob.ar/ver-para-aprender-inicio-en-bellocq/",
     "deportivo": "https://casares.gob.ar/jornada-de-salud-con-boca-juniors/",
+    "balneario": "https://archive.casares.gob.ar/web_casares/fiscal_impositiva/impositiva2023.pdf#page=23",
+    "depor5": "https://casareshoy.com.ar/el-club-deportivo-realizo-el-cierre-anual-de-su-escuela-de-patin/",
+    "tecnica1": "https://www.inet.edu.ar/wp-content/uploads/2023/02/01_BUENOS-AIRES.pdf#page=87",
+    "punilla": "https://cordobaturismo.gov.ar/localidades/san-esteban/",
     "educacionProvincia": "https://des-bue.infd.edu.ar/sitio/institutos/",
     "produccion": "https://casares.gob.ar/author/liamartin/page/6/",
     "deporte": "https://casares.gob.ar/category/noticias/deporte/page/4/",
@@ -52,6 +56,9 @@
     {"id":"escuela-25","type":"education","name":"Escuela Primaria N° 25 de Moctezuma","aliases":["Escuela N° 25 de Moctezuma","Escuela Nº 25 de Moctezuma"],"ambiguity":"unambiguous","source":"escuelas"},
     {"id":"escuela-6","type":"education","name":"Escuela N° 6 de Mauricio Hirsch","aliases":["Escuela N° 6 de Hirsch"],"ambiguity":"unambiguous","source":"escuelas"},
     {"id":"deportivo","type":"association","name":"Club Deportivo Casares","aliases":["Deportivo Casares"],"ambiguity":"unambiguous","source":"deportivo"},
+    {"id":"san-esteban","type":"local-facility","name":"Balneario Municipal San Esteban","aliases":["Balneario San Esteban","Balneario de San Esteban","balneario en San Esteban","Balneario Municipal de San Esteban"],"ambiguity":"shared-venue-name","source":"balneario"},
+    {"id":"depor5","type":"local-facility","name":"Depor 5","aliases":[],"requires":["Club Deportivo"],"ambiguity":"shared-shorthand","source":"depor5"},
+    {"id":"tecnica-1","type":"education","name":"Escuela de Educación Secundaria Técnica Nº 1 de Carlos Casares","aliases":["CUE 060480600","CUE 60480600","Escuela Secundaria Técnica N° 1 de Carlos Casares"],"ambiguity":"unambiguous","source":"tecnica1"},
     {"id":"girasol","type":"event","name":"Fiesta Nacional del Girasol","aliases":[],"ambiguity":"unambiguous","source":"festival"},
     {"id":"stadnik","type":"person","name":"Daniel Stadnik","aliases":[],"ambiguity":"unambiguous","source":"produccion"},
     {"id":"rosenzuaig","type":"person","name":"Marcos Rosenzuaig","aliases":[],"ambiguity":"unambiguous","source":"rosenzuaig"},
@@ -62,6 +69,7 @@
     {"id":"caba","type":"external-locality","name":"Ciudad de Buenos Aires","aliases":["CABA","Capital Federal"],"ambiguity":"unambiguous","source":"buenosAires"},
     {"id":"lincoln","type":"external-locality","name":"Lincoln","aliases":[],"ambiguity":"place-or-person","source":"lincoln"},
     {"id":"mdp","type":"external-locality","name":"Mar del Plata","aliases":[],"ambiguity":"unambiguous","source":"marDelPlata"},
-    {"id":"mexico","type":"external-context","name":"México","aliases":["Tenochtitlán","imperio azteca","historia mexica","emperador Moctezuma"],"ambiguity":"historic-or-geographic","source":"mexico"}
+    {"id":"mexico","type":"external-context","name":"México","aliases":["Tenochtitlán","imperio azteca","historia mexica","emperador Moctezuma"],"ambiguity":"historic-or-geographic","source":"mexico"},
+    {"id":"punilla","type":"external-context","name":"Punilla","aliases":["provincia de Córdoba","San Esteban Córdoba"],"ambiguity":"geographic","source":"punilla"}
   ]
 }

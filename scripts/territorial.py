@@ -22,6 +22,8 @@ def pattern(terms):
 
 
 _ENTITIES = [(item, pattern([item["name"], *item["aliases"]])) for item in _TERRITORY["entities"]]
+_FACILITY_CONTEXT = {item["id"]: [pattern([term]) for term in item.get("requires", [])]
+                     for item, _ in _ENTITIES if item["type"] == "local-facility"}
 _AT = re.compile(r"\b(?:en|desde|hacia|de|al|del|partido de|ciudad de|localidad de|paraje de) (?:la |el )?$")
 _EVENT_AT = re.compile(r"\ben (?:el partido de |la ciudad de |la localidad de )?$")
 _OUTSIDE = re.compile(
@@ -102,7 +104,7 @@ def academic_opportunity(source, title, lead):
     return None
 
 
-def assess(source, headline, tags, description=""):
+def assess(source, headline, tags, description="", *, local_dateline=False):
     """Return independent territorial and public-utility evidence for one observation."""
     if not applies(source):
         return evidence("include", "configured", ["scope:configured"])
@@ -121,6 +123,7 @@ def assess(source, headline, tags, description=""):
     if labels & local_categories:
         reasons.append("context:publisher-category")
     local_places, participants, external, ambiguous = set(), set(), set(), set()
+    nearby_facilities = set()
     events_here = set()
     for entity, expression in _ENTITIES:
         key, kind = entity["id"], entity["type"]
@@ -133,6 +136,11 @@ def assess(source, headline, tags, description=""):
                     external.add(found)
                 elif kind.startswith("external"):
                     continue
+                elif kind == "local-facility":
+                    if district_publisher and all(rule.search(title + " " + lead) for rule in _FACILITY_CONTEXT[key]):
+                        nearby_facilities.add(found)
+                    else:
+                        ambiguous.add(found)
                 elif kind == "district":
                     local_places.add(found)
                 elif key == "ciudad" and not _PERSON.search(before):
@@ -165,8 +173,11 @@ def assess(source, headline, tags, description=""):
         reasons.extend(f"ambiguous:{found}" for found in ambiguous)
     if local_places:
         reasons.extend(f"territory:{found}" for found in local_places)
+    if local_dateline:
+        reasons.append("context:local-article-dateline")
     if participants:
         reasons.extend(f"entity:{found}" for found in participants)
+    reasons.extend(f"venue:{found}" for found in nearby_facilities)
     opportunity = academic_opportunity(source, title, lead)
     if opportunity:
         reasons.append(f"educacion:{opportunity}")
@@ -181,10 +192,10 @@ def assess(source, headline, tags, description=""):
             return evidence("include", "participation", reasons)
         if opportunity:
             return evidence("include", "education-opportunity", reasons)
-        if "context:district-tag" in reasons:
+        if local_dateline or "context:district-tag" in reasons:
             return evidence("uncertain", None, [*reasons, "territory:conflicting-metadata"])
         return evidence("exclude", "external", reasons)
-    if local_places:
+    if local_places or local_dateline or nearby_facilities:
         return evidence("include", "place", reasons)
     if participants:
         return evidence("include", "local-interest", reasons)
