@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Titulares de Carlos Casares, con enlaces a los medios locales.">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://raw.githubusercontent.com/LGblissed/casares-news-revival/casares-state/weather.json; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <meta name="color-scheme" content="light dark">
   <title>Casares News · Noticias de Carlos Casares</title>
   <link rel="icon" href="assets/favicon.ico">
@@ -18,23 +18,9 @@
   <header class="container">
     <div class="utility">
       <span class="location"><span aria-hidden="true">✦</span> Carlos Casares, Buenos Aires</span>
-      <div class="header-tools">
-        <button type="button" id="theme" class="theme" aria-pressed="false" aria-label="Modo oscuro">
-          <span id="theme-icon" aria-hidden="true">☾</span>
-        </button>
-        <div class="weather-widget">
-          <details id="weather" class="weather">
-            <summary id="weather-summary">Clima</summary>
-            <div class="weather-panel">
-              <p id="weather-notice" role="status">Clima no disponible.</p>
-              <ul id="weather-days" aria-label="Pronóstico de cinco días"></ul>
-              <p><a href="https://ws2.smn.gob.ar/advertencias">Alertas oficiales del SMN</a></p>
-              <p class="weather-credit" id="weather-credit" hidden>Datos adaptados de <a href="https://open-meteo.com/">Open-Meteo</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>
-            </div>
-          </details>
-          <a id="weather-provider" class="weather-provider" href="https://open-meteo.com/" hidden>Open-Meteo</a>
-        </div>
-      </div>
+      <button type="button" id="theme" class="theme" aria-pressed="false" aria-label="Modo oscuro">
+        <span id="theme-icon" aria-hidden="true">☾</span>
+      </button>
     </div>
     <div class="masthead">
       <h1>Casares <span>News</span></h1>

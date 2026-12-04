@@ -20,7 +20,6 @@ const files = new Map([
   ["", "dist/index.html"], ["index.html", "dist/index.html"], ["news.json", "dist/news.json"],
   ["assets/style.css", "dist/assets/style.css"], ["assets/theme.js", "dist/assets/theme.js"],
   ["assets/app.mjs", "dist/assets/app.mjs"], ["assets/model.mjs", "dist/assets/model.mjs"],
-  ["assets/weather.mjs", "dist/assets/weather.mjs"],
   ["assets/semantic.mjs", "dist/assets/semantic.mjs"], ["assets/pampa.jpg", "dist/assets/pampa.jpg"],
   ["assets/favicon.ico", "dist/assets/favicon.ico"], ["legacy", "tests/fixtures/historical.html"],
 ]);
@@ -106,49 +105,57 @@ async function measurePage(label, options) {
   return violations;
 }
 
-async function verifySharedWeather() {
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-  const published = "https://lgblissed.github.io/casares-news-revival/";
-  const forecastUrl = "https://raw.githubusercontent.com/LGblissed/casares-news-revival/casares-state/weather.json";
-  const start = new Date("2026-12-04T15:00:00Z");
-  let navigations = 0;
-  let forecasts = 0;
-  await page.clock.install({ time: start });
-  await page.route(published + "**", async route => {
-    if (route.request().isNavigationRequest()) navigations++;
-    const file = files.get(route.request().url().slice(published.length));
-    if (!file) return route.fulfill({ status: 404 });
-    return route.fulfill({ path: file, contentType: extensions[file.split(".").at(-1)] });
-  });
-  await page.route(forecastUrl, route => {
-    const step = forecasts++;
-    return route.fulfill({
-      headers: { "Access-Control-Allow-Origin": "*" },
-      json: {
-        version: 1, observedAt: new Date(+start + step * 30 * 60_000).toISOString(),
-        current: { temperature: step === 0 ? 18 : 21, code: 0, isDay: step === 0 },
-        days: [4, 5, 6, 7, 8].map(day => ({
-          date: `2026-12-0${day}`, code: 0, min: 14, max: 24, rain: 10, wind: 18, gusts: 25, uv: 4,
-        })),
-      },
-    });
-  });
-  await page.goto(published);
-  await page.locator(stories).first().waitFor();
-  const summary = page.locator("#weather-summary");
-  await summary.filter({ hasText: "18 °C" }).waitFor();
-  assert.equal(await summary.locator("[aria-hidden]").textContent(), "☀");
-  await summary.click();
-  assert.equal(await page.locator("#weather-days li").count(), 5);
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  const headline = await page.locator("#lead h2 a").textContent();
-  await page.clock.fastForward(30 * 60_000 + 1000);
-  await summary.filter({ hasText: "21 °C" }).waitFor();
-  assert.equal(await summary.locator("[aria-hidden]").textContent(), "☾");
-  assert.equal(await page.locator("#lead h2 a").textContent(), headline);
-  assert.equal(navigations, 1);
-  assert.equal(forecasts, 2);
-  await page.close();
+async function assertTheme(page, dark, withCards = true) {
+  const button = page.getByRole("button", { name: "Modo oscuro", exact: true });
+  const palette = dark
+    ? { background: "rgb(17, 28, 25)", text: "rgb(238, 244, 238)", border: "rgb(58, 77, 68)" }
+    : { background: "rgb(255, 255, 255)", text: "rgb(21, 28, 25)", border: "rgb(223, 227, 223)" };
+  const colors = await page.evaluate(selector => {
+    const body = getComputedStyle(document.body);
+    const card = document.querySelector(selector);
+    const styles = card ? getComputedStyle(card) : null;
+    return {
+      background: body.backgroundColor,
+      text: body.color,
+      card: styles && { background: styles.backgroundColor, text: styles.color, border: styles.borderRightColor },
+    };
+  }, stories);
+  assert.equal(await button.getAttribute("aria-pressed"), String(dark));
+  assert.equal(colors.background, palette.background);
+  assert.equal(colors.text, palette.text);
+  if (withCards) {
+    assert.deepEqual(colors.card, { background: "rgba(0, 0, 0, 0)", text: palette.text, border: palette.border });
+  }
+}
+
+async function verifyThemeWithoutNews() {
+  for (const withSession of [true, false]) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true,
+      hasTouch: true, colorScheme: "dark" });
+    await page.addInitScript(session => {
+      const unavailable = { configurable: true, get() { throw new DOMException("Storage blocked", "SecurityError"); } };
+      Object.defineProperty(window, "localStorage", unavailable);
+      if (!session) Object.defineProperty(window, "sessionStorage", unavailable);
+      const match = window.matchMedia.bind(window);
+      window.matchMedia = query => {
+        const result = match(query);
+        return { get matches() { return result.matches; }, addListener(callback) { result.addListener(callback); } };
+      };
+    }, withSession);
+    await page.route("**/assets/app.mjs", route => route.abort());
+    await page.goto(url);
+    const button = page.getByRole("button", { name: "Modo oscuro", exact: true });
+    await assertTheme(page, true, false);
+    await button.tap();
+    await assertTheme(page, false, false);
+    if (withSession) {
+      await page.reload();
+      await assertTheme(page, false, false);
+    }
+    await button.tap();
+    await assertTheme(page, true, false);
+    await page.close();
+  }
 }
 
 try {
@@ -186,11 +193,6 @@ try {
   assert.equal(await desktop.locator("#list").evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length), 3);
   assert.equal(await desktop.locator("#result-count").textContent(), "");
   assert.equal(await desktop.locator("#source-list li span").count(), 0);
-  const weather = desktop.locator("#weather-summary");
-  await weather.press("Enter");
-  assert.equal(await desktop.getByRole("link", { name: "Alertas oficiales del SMN", exact: true }).isVisible(), true);
-  await weather.press("Escape");
-  assert.equal(await desktop.getByRole("link", { name: "Alertas oficiales del SMN", exact: true }).isVisible(), false);
 
   const search = desktop.getByRole("searchbox", { name: "Buscar titulares", exact: true });
   const more = desktop.getByRole("button", { name: "Mostrar más noticias", exact: true });
@@ -272,6 +274,8 @@ try {
   await primary.getByRole("link", { name: "Servicios", exact: true }).click();
   assert.equal(await desktop.locator("#servicios").getByRole("link", { name: "Farmacias de turno", exact: true }).getAttribute("href"),
     "https://casares.gob.ar/farmacias-de-turno/");
+  assert.equal(await desktop.locator("#servicios").getByRole("link", { name: "Alertas y advertencias", exact: true }).getAttribute("href"),
+    "https://ws2.smn.gob.ar/advertencias");
   assert.equal(await desktop.locator("footer p").first().textContent(),
     "Creado por Andrés Milla y Lautaro Grondona.");
   assert.deepEqual(await desktop.locator(".credit a").evaluateAll(links => links.map(link => link.href)),
@@ -287,10 +291,20 @@ try {
   assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth === innerWidth), true);
   assert.equal(await mobile.locator("#list").evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length), 1);
   const darkMode = mobile.getByRole("button", { name: "Modo oscuro", exact: true });
-  await darkMode.click();
+  await assertTheme(mobile, false);
+  await darkMode.tap();
+  await assertTheme(mobile, true);
+  await mobile.emulateMedia({ colorScheme: "dark" });
+  await darkMode.tap();
+  await assertTheme(mobile, false);
   await mobile.reload();
   await mobile.locator(stories).first().waitFor();
-  assert.equal(await darkMode.getAttribute("aria-pressed"), "true");
+  await assertTheme(mobile, false);
+  await darkMode.tap();
+  await mobile.emulateMedia({ colorScheme: "light" });
+  await mobile.reload();
+  await mobile.locator(stories).first().waitFor();
+  await assertTheme(mobile, true);
   await mobile.screenshot({ path: resolve(snapshots, "revival-mobile-dark.png"), fullPage: true });
   await mobile.addInitScript({ path: axePath });
   await mobile.setViewportSize({ width: 320, height: 640 });
@@ -298,6 +312,7 @@ try {
   await mobile.locator(stories).first().waitFor();
   assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   const darkViolations = await auditPage(mobile, "mobile-dark-320");
+  await verifyThemeWithoutNews();
 
   const empty = await browser.newPage();
   await empty.route("**/news.json", route => route.fulfill({ json: { ...edition, articles: [] } }));
@@ -328,7 +343,6 @@ try {
   }
   assert.deepEqual({ desktopViolations, mobileViolations, darkViolations },
     { desktopViolations: [], mobileViolations: [], darkViolations: [] });
-  await verifySharedWeather();
   console.log("Chromium checks passed. Screenshots saved to", snapshots);
 } finally {
   await browser?.close();

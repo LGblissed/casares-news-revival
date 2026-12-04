@@ -17,7 +17,6 @@ sys.path.insert(0, str(ROOT))
 
 from edition import (HEALTHY, KEEP, UTC, SourceError, authorized_sources, canonical_url, collect,
                      event_record, fetch, ordered, public_edition, read_json, seed_state, write_json)
-from scripts.weather import refresh_weather
 
 
 STATE_REF = "refs/heads/casares-state"
@@ -82,11 +81,7 @@ def load_checkpoint():
 
 def save_checkpoint(parent, state):
     blob = git("hash-object", "-w", "--stdin", input_text=json.dumps(state, ensure_ascii=False, separators=(",", ":")) + "\n")
-    entries = f"100644 blob {blob}\tstate.json\n"
-    if (weather := state["weather"].get("data")):
-        forecast = git("hash-object", "-w", "--stdin", input_text=json.dumps(weather, ensure_ascii=False) + "\n")
-        entries += f"100644 blob {forecast}\tweather.json\n"
-    tree = git("mktree", input_text=entries)
+    tree = git("mktree", input_text=f"100644 blob {blob}\tstate.json\n")
     parents = ["-p", parent] if parent else []
     commit = git("-c", "user.name=github-actions[bot]", "-c",
                  "user.email=41898282+github-actions[bot]@users.noreply.github.com",
@@ -162,7 +157,6 @@ def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request
     states = restore_collectors(sources, active, seed, saved.get("collectors", {}), baseline)
     if live:
         states.update(collect(active, states, now, request, scheduled=True))
-    weather = refresh_weather(saved.get("weather", {}), now, request) if live else saved.get("weather", {})
     publishable = build_candidate(sources, active, seed, agenda, states)
     digest = public_hash(publishable)
     has_live = (any(item["via"] != item["url"] for item in publishable["articles"])
@@ -172,10 +166,6 @@ def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request
     }
     portal_failures = 0 if current else saved.get("portalFailures", 0) + 1
     incidents, lines = health(active, states, portal_failures, now)
-    if weather.get("failures", 0) >= 3:
-        incidents.add("weather")
-    lines.append(f"- Weather: latest valid refresh {weather.get('lastSuccess', 'none')}, "
-                 f"consecutive errors {weather.get('failures', 0)}.")
     changed = not current or current.get("deployment", {}).get("commit") != commit or public_hash(current) != digest
     acquired = has_live or any(states[source["id"]]["status"] in HEALTHY for source in active)
     # If the delivered baseline cannot be validated, only repair from a durable
@@ -190,7 +180,6 @@ def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request
     state = {
         "version": 1, "collectors": {source["id"]: states[source["id"]] for source in active},
         "edition": retained, "portalFailures": portal_failures, "incidents": sorted(incidents),
-        "weather": weather,
     }
     new_incidents = incidents - set(saved.get("incidents", []))
     lines += ["", f"Commit: `{commit}`. Public hash: `{digest}`. Publish required: {should_publish}."]

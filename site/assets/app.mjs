@@ -1,12 +1,11 @@
 import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, verifyEdition } from "./model.mjs";
 import { formats, serialize } from "./semantic.mjs";
-import { startWeather } from "./weather.mjs";
 
 const byId = id => document.getElementById(id);
 const elements = Object.fromEntries([
   "cover", "lead", "edition-date", "edition-status", "result-count", "filters", "search", "category",
   "source", "sort", "list", "empty", "empty-message", "recover", "more", "source-list", "format",
-  "download", "export-status", "theme", "theme-icon", "advanced-link", "avanzado", "new-edition",
+  "download", "export-status", "advanced-link", "avanzado", "new-edition",
   "noticias", "news-heading", "agenda", "servicios", "events", "agenda-count", "agenda-empty",
   "agenda-date", "agenda-category", "agenda-period", "agenda-filters",
 ].map(id => [id, byId(id)]));
@@ -14,7 +13,6 @@ const zone = "America/Argentina/Buenos_Aires";
 const shortDate = new Intl.DateTimeFormat("es-AR", { dateStyle: "medium", timeZone: zone });
 const fullDate = new Intl.DateTimeFormat("es-AR", { dateStyle: "full", timeZone: zone });
 const day = 24 * 60 * 60 * 1000;
-const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: zone, dateStyle: "short" });
 const timeFormat = new Intl.DateTimeFormat("es-AR", { timeStyle: "short", timeZone: zone });
 const labels = { noticias: "Últimas noticias", ciudad: "Ciudad", cultura: "Cultura", deportes: "Deportes" };
@@ -45,22 +43,6 @@ function anchor(value, href, className) {
 function timestamp(value) {
   return new Date(value.length === 10 ? value + "T12:00:00-03:00" : value);
 }
-
-function renderTheme() {
-  const dark = (document.documentElement.dataset.theme ?? (systemTheme.matches ? "dark" : "light")) === "dark";
-  elements.theme.setAttribute("aria-pressed", String(dark));
-  elements["theme-icon"].textContent = dark ? "☀" : "☾";
-}
-
-elements.theme.addEventListener("click", () => {
-  const theme = elements.theme.getAttribute("aria-pressed") === "true" ? "light" : "dark";
-  document.documentElement.dataset.theme = theme;
-  try { localStorage.setItem("casares-theme", theme); } catch { /* Session theme still works. */ }
-  renderTheme();
-});
-systemTheme.addEventListener("change", renderTheme);
-renderTheme();
-startWeather();
 
 function story(article, featured = false) {
   const section = node("p", article.kind === "notice" ? "Comunicado oficial" : article.category, "label");
