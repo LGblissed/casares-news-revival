@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, publicationTime, readingKey, verifyEdition } from "../site/assets/model.mjs";
 import { formats, serialize } from "../site/assets/semantic.mjs";
@@ -7,6 +7,17 @@ import { formats, serialize } from "../site/assets/semantic.mjs";
 const edition = JSON.parse(readFileSync(new URL("../dist/news.json", import.meta.url), "utf8"));
 const sources = verifyEdition(edition);
 const defaults = { query: "", category: "", source: "", order: "newest" };
+
+test("the built site uses the single local Casares cover", () => {
+  const assets = new URL("../dist/assets/", import.meta.url);
+  assert.deepEqual(readdirSync(assets).filter(file => /\.(?:jpg|png|webp)$/i.test(file)), ["cover-casares.webp"]);
+  const bytes = readFileSync(new URL("cover-casares.webp", assets));
+  assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
+  assert.equal(bytes.toString("ascii", 8, 12), "WEBP");
+  const html = readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
+  assert.deepEqual([...html.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g)].map(match => match[1]), ["assets/cover-casares.webp"]);
+  assert.match(html, /Ilustración generada con ChatGPT/);
+});
 
 test("the edition has unique, traceable records in publication order", () => {
   assert.ok(sources.size >= 3);

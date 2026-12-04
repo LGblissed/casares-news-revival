@@ -61,7 +61,7 @@ function Test-ReleaseArchive([string]$archivePath) {
                 !$paths.Add($path) -or $entry.Length -gt 4MB) {
                 throw 'Source archive contains an unexpected, private or oversized member.'
             }
-            if ($path -cnotmatch '\.(jpg|png|ico)$') {
+            if ($path -cnotmatch '\.(jpg|png|ico|webp)$') {
                 $reader = [IO.StreamReader]::new($entry.Open())
                 try {
                     if (($reader.ReadToEnd() -split '\r?\n') -cmatch $secretPattern) {

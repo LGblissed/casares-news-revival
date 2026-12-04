@@ -15,12 +15,12 @@ const axePath = createRequire(import.meta.url).resolve("axe-core/axe.min.js");
 const liveRoot = process.env.CASARES_LIVE_DIST;
 
 const extensions = { html: "text/html", mjs: "text/javascript", js: "text/javascript", css: "text/css",
-  json: "application/json", jpg: "image/jpeg", ico: "image/x-icon" };
+  json: "application/json", webp: "image/webp", ico: "image/x-icon" };
 const files = new Map([
   ["", "dist/index.html"], ["index.html", "dist/index.html"], ["news.json", "dist/news.json"],
   ["assets/style.css", "dist/assets/style.css"], ["assets/theme.js", "dist/assets/theme.js"],
   ["assets/app.mjs", "dist/assets/app.mjs"], ["assets/model.mjs", "dist/assets/model.mjs"],
-  ["assets/semantic.mjs", "dist/assets/semantic.mjs"], ["assets/pampa.jpg", "dist/assets/pampa.jpg"],
+  ["assets/semantic.mjs", "dist/assets/semantic.mjs"], ["assets/cover-casares.webp", "dist/assets/cover-casares.webp"],
   ["assets/favicon.ico", "dist/assets/favicon.ico"], ["legacy", "tests/fixtures/historical.html"],
 ]);
 const server = createServer(async (request, response) => {
@@ -76,7 +76,14 @@ async function measurePage(label, options) {
   page.on("pageerror", error => problems.push(error.message));
   await page.goto(url);
   await page.locator(stories).first().waitFor();
-  await page.locator(".cover img").evaluate(image => image.decode());
+  const artwork = await page.locator(".cover img").evaluate(async image => {
+    await image.decode();
+    return { width: image.width, height: image.height, alt: image.alt, url: image.currentSrc };
+  });
+  assert.ok(Math.abs(artwork.width / artwork.height - 16 / 9) < 0.03);
+  assert.match(artwork.alt, /Carlos Casares/);
+  assert.equal(artwork.url, new URL("assets/cover-casares.webp", url).href);
+  assert.match(await page.locator(".cover figcaption").textContent(), /Ilustración generada con ChatGPT/);
   const metrics = await page.evaluate(async () => {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const nav = performance.getEntriesByType("navigation")[0];
@@ -101,6 +108,7 @@ async function measurePage(label, options) {
   await page.close();
   assert.deepEqual(problems, []);
   assert.ok(requests.every(request => request.startsWith(url)), "unexpected third-party request");
+  assert.deepEqual(requests.filter(value => /\.(?:jpg|webp)$/.test(value)), [artwork.url]);
   assert.ok(metrics.encodedBodyBytes > 0 && metrics.encodedBodyBytes <= 300 * 1024, "edition payload exceeds 300 KiB");
   return violations;
 }

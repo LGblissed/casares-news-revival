@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $repo = 'LGblissed/casares-news-revival'
 $repoUrl = "https://github.com/$repo"
 $web = 'https://lgblissed.github.io/casares-news-revival/'
-$baseline = '7dd64ddd6962e670dada6b5a394d95d93489c57e'
+$baseline = '48beec6ea13e68b7bb58eab89a0a8bf2a0d6fb32'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $job = Join-Path $root ('.preview/production-' + [Guid]::NewGuid().ToString('N'))
 $checkout = Join-Path $job 'checkout'
@@ -154,31 +154,39 @@ try {
     }
     Run git @('clone', '--single-branch', '--branch', 'main', '--no-tags', '-c', 'core.autocrlf=false', "$repoUrl.git", $checkout)
     Run git @('-C', $checkout, 'merge-base', '--is-ancestor', $baseline, 'HEAD')
-    $paths = @('README.md', 'docs/START_HERE.md', 'scripts/Activate-Production.ps1', 'site/index.html',
-        'site/assets/app.mjs', 'site/assets/style.css', 'site/assets/theme.js', 'tests/browser.mjs')
+    $paths = @('README.md', 'docs/FINAL-RELEASE-REPORT.md', 'docs/START_HERE.md', 'scripts/Activate-Production.ps1',
+        'scripts/Publish-Preview.ps1', 'site/index.html', 'site/assets/app.mjs', 'site/assets/style.css',
+        'site/assets/cover-casares.webp', 'tests/browser.mjs', 'tests/site.test.mjs')
+    $removed = @('site/assets/pampa.jpg', 'site/assets/cover-rural.webp', 'site/assets/cover.mjs')
     $changed = @()
-    foreach ($path in $paths) {
+    foreach ($path in ($paths + $removed)) {
         $source = Join-Path $root $path
         $destination = Join-Path $checkout $path
-        if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing local release file: $path." }
-        if ((Test-Path -LiteralPath $source -PathType Leaf) -and (Test-Path -LiteralPath $destination -PathType Leaf) -and
-            (Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $destination).Hash) { continue }
+        if ($path -in $removed) {
+            if (Test-Path -LiteralPath $source) { throw "Retired cover file still exists locally: $path." }
+            if (!(Test-Path -LiteralPath $destination)) { continue }
+        } else {
+            if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing local release file: $path." }
+            if ((Test-Path -LiteralPath $destination -PathType Leaf) -and
+                (Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $destination).Hash) { continue }
+        }
         if (Run git @('-C', $checkout, 'diff', '--name-only', $baseline, 'HEAD', '--', $path)) {
             throw "A different edit to $path is already on main."
         }
-        Copy-Item -LiteralPath $source -Destination $destination
+        if ($path -in $removed) { Remove-Item -LiteralPath $destination }
+        else { Copy-Item -LiteralPath $source -Destination $destination }
         $changed += $path
     }
     if ($changed.Count -gt 0) {
         Run git (@('-C', $checkout, '-c', 'core.autocrlf=false', 'add', '--') + $changed)
         $staged = Run git @('-C', $checkout, 'diff', '--cached', '--name-only')
-        if ($staged | Where-Object { $_ -cnotin $paths }) { throw 'Unexpected change staged.' }
+        if ($staged | Where-Object { $_ -cnotin ($paths + $removed) }) { throw 'Unexpected change staged.' }
         & (Join-Path $checkout 'scripts/Publish-Preview.ps1') -AuditOnly
         $hooks = Join-Path $job 'no-hooks'
         $null = New-Item -ItemType Directory -Path $hooks
         $email = "$($user.id)+LGblissed@users.noreply.github.com"
         Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'user.name=LGblissed',
-            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Refine the mobile experience and resume publication without waiting for cron')
+            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Use the Carlos Casares station as the editorial cover')
         Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'push.followTags=false',
             '-c', 'credential.https://github.com.helper=', '-c', 'credential.https://github.com.helper=!gh auth git-credential',
             'push', "$repoUrl.git", 'HEAD:refs/heads/main')

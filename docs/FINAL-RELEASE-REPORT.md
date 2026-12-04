@@ -4,7 +4,7 @@
 
 | State | Result |
 | --- | --- |
-| IMPLEMENTED | Pure / Minimal with the actual Theme Lab palette and dark variant, Verdana headings, Segoe UI body, balanced three-column layout, the original lab raster, final linked credits, six navigation areas, dated agenda, citizen service links, five RDF formats and portable startup. |
+| IMPLEMENTED | Pure / Minimal with the actual Theme Lab palette and dark variant, Verdana headings, Segoe UI body, balanced three-column layout, a fixed editorial illustration, final linked credits, six navigation areas, dated agenda, citizen service links, five RDF formats and portable startup. |
 | IMPLEMENTED | Scheduled Python collection with HTTP validators, source-level cadence and backoff, atomic snapshots, conditional deployment, health notices and preservation of the last valid edition. Article identity uses canonical URLs. Agenda event dates, publication dates and service links have separate meanings. |
 | TESTED | 12 Python and 8 Node tests cover strict calendar dates, repeated canonical URLs, location filtering, malformed source content, paging, event changes and cancellation, and RDF output structure. The controlled HTTP test exercised initial ingest, 304, simultaneous loss and recovery across four cycles. A separate cadence test confirms retry backoff and recovery. |
 | TESTED | The fallback contains 17 dated links and four dated activities. The organizer or reporting source accompanies each record. The Theme Lab and shipped JPEG have the same SHA-256, `44d8f6cb8a35a542558df053b2a4e9c59dd986b6007bcee0d621d151ffe9e83a`. |
@@ -23,6 +23,8 @@ WebSub needs a verified feed hub and an HTTPS callback. The candidate feeds have
 
 Andrés Milla's original React frontend requested paged RDF from a Django API on Heroku. The revival preserves the five export formats. In the current graph the article links to its publishing organization through `schema:publisher`. The historical mapping used `schema:creator` for that relationship. Publication dates retain day or timestamp precision. A separate record uses `schema:mainEntity` for the article and `prov:wasDerivedFrom` for the metadata source. The legacy API, Web Push subscriptions and Telegram reporting remain available in the original code. [Original frontend](https://github.com/Pastorsin/casares-news) · [Original backend](https://github.com/Pastorsin/casares-news-api)
 
-The cover is a generated ImageGen illustration of an imagined rural railway station, distributed as a 1000 × 563 JPEG. The favicon and historical reconstruction draw from the original GPLv2 frontend. Verification dependencies are distributed separately under their own licenses. [Cover image](../site/assets/pampa.jpg) · [Playwright license](https://github.com/microsoft/playwright/blob/main/LICENSE) · [axe-core license](https://github.com/dequelabs/axe-core/blob/develop/LICENSE) · [RDFLib license](https://github.com/RDFLib/rdflib/blob/7.6.0/LICENSE)
+Lautaro Grondona supplied the cover, an illustration of Carlos Casares station at sunset generated with ChatGPT. The local WebP is resized to 1008 × 567 and preserves the original framing. The project uses the illustration under OpenAI's output terms. [WebP cover](../site/assets/cover-casares.webp) · [OpenAI Terms of Use](https://openai.com/policies/terms-of-use/)
+
+The favicon and historical reconstruction draw from the original GPLv2 frontend. Verification dependencies are distributed separately under their own licenses. [Playwright license](https://github.com/microsoft/playwright/blob/main/LICENSE) · [axe-core license](https://github.com/dequelabs/axe-core/blob/develop/LICENSE) · [RDFLib license](https://github.com/RDFLib/rdflib/blob/7.6.0/LICENSE)
 
 [Quick start](START_HERE.md) · [Source registry](SOURCE-REGISTRY.md)
