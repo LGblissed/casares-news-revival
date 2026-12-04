@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $repo = 'LGblissed/casares-news-revival'
 $repoUrl = "https://github.com/$repo"
 $web = 'https://lgblissed.github.io/casares-news-revival/'
-$baseline = '48beec6ea13e68b7bb58eab89a0a8bf2a0d6fb32'
+$baseline = '3b37ec9b5773be5fb2ab64ab6cddce1642bf7199'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $job = Join-Path $root ('.preview/production-' + [Guid]::NewGuid().ToString('N'))
 $checkout = Join-Path $job 'checkout'
@@ -186,7 +186,7 @@ try {
         $null = New-Item -ItemType Directory -Path $hooks
         $email = "$($user.id)+LGblissed@users.noreply.github.com"
         Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'user.name=LGblissed',
-            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Use the Carlos Casares station as the editorial cover')
+            '-c', "user.email=$email", 'commit', '--no-gpg-sign', '-m', 'Update the editorial cover caption')
         Run git @('-C', $checkout, '-c', "core.hooksPath=$hooks", '-c', 'push.followTags=false',
             '-c', 'credential.https://github.com.helper=', '-c', 'credential.https://github.com.helper=!gh auth git-credential',
             'push', "$repoUrl.git", 'HEAD:refs/heads/main')

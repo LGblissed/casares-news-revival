@@ -16,7 +16,7 @@ test("the built site uses the single local Casares cover", () => {
   assert.equal(bytes.toString("ascii", 8, 12), "WEBP");
   const html = readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
   assert.deepEqual([...html.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g)].map(match => match[1]), ["assets/cover-casares.webp"]);
-  assert.match(html, /Ilustración generada con ChatGPT/);
+  assert.match(html, /<figcaption>Ilustración editorial · Carlos Casares al atardecer\.<\/figcaption>/);
 });
 
 test("the edition has unique, traceable records in publication order", () => {

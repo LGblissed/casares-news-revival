@@ -83,7 +83,7 @@ async function measurePage(label, options) {
   assert.ok(Math.abs(artwork.width / artwork.height - 16 / 9) < 0.03);
   assert.match(artwork.alt, /Carlos Casares/);
   assert.equal(artwork.url, new URL("assets/cover-casares.webp", url).href);
-  assert.match(await page.locator(".cover figcaption").textContent(), /Ilustración generada con ChatGPT/);
+  assert.equal(await page.locator(".cover figcaption").textContent(), "Ilustración editorial · Carlos Casares al atardecer.");
   const metrics = await page.evaluate(async () => {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const nav = performance.getEntriesByType("navigation")[0];
