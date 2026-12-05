@@ -1,4 +1,4 @@
-import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, sectionArticles, verifyEdition } from "./model.mjs";
+import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, relatedArticles, sectionArticles, selectLead, verifyEdition } from "./model.mjs";
 
 const byId = id => document.getElementById(id);
 const elements = Object.fromEntries([
@@ -20,9 +20,12 @@ const navigation = [...document.querySelectorAll(".sections [data-section]")];
 const phone = matchMedia("(max-width: 760px), (max-width: 960px) and (max-height: 480px) and (orientation: landscape)");
 const header = document.querySelector("header.container");
 const coverImage = elements.cover.querySelector("img");
+const coverSource = elements.cover.querySelector("source");
 const filterFields = ["search", "category", "source", "sort", "agenda-date", "agenda-category", "agenda-period"];
 let edition;
 let sources = new Map();
+let relations = new Map();
+let matchingIds = new Set();
 let visibleCount = PAGE_SIZE;
 let exportArticles = [];
 let loading = false;
@@ -51,6 +54,7 @@ function node(tag, value, className) {
 function anchor(value, href, className) {
   const element = node("a", value, className);
   element.href = href;
+  if (/^https?:\/\//u.test(href)) element.setAttribute("aria-describedby", "external-link-note");
   return element;
 }
 
@@ -62,14 +66,15 @@ function publicationLabel(value, today, yesterday) {
   const date = timestamp(value);
   const localDay = dayFormat.format(date);
   const relative = localDay === today ? "Hoy" : localDay === yesterday ? "Ayer" : "";
-  return relative ? `${relative}, ${shortDate.format(date)}` : shortDate.format(date);
+  const time = value.length === 10 ? "" : ` · ${timeFormat.format(date)}`;
+  return (relative || shortDate.format(date)) + time;
 }
 
 function publicationDate(value, localDates) {
-  const desktopLabel = desktopLayout ? desktop.desktopDate(value) : null;
-  const element = node("time", desktopLabel?.label ?? publicationLabel(value, ...localDates));
+  const element = node("time", publicationLabel(value, ...localDates));
   element.dateTime = value;
-  element.title = desktopLabel?.full ?? fullDate.format(timestamp(value));
+  const date = timestamp(value);
+  element.title = fullDate.format(date) + (value.length === 10 ? "" : ` · ${timeFormat.format(date)} h`);
   return element;
 }
 
@@ -82,7 +87,7 @@ function refreshPublicationLabels() {
   const dates = localDays();
   if (dates[0] === displayedDay) return;
   for (const time of document.querySelectorAll(".story-meta time")) {
-    time.textContent = desktopLayout ? desktop.desktopDate(time.dateTime).label : publicationLabel(time.dateTime, ...dates);
+    time.textContent = publicationLabel(time.dateTime, ...dates);
   }
   displayedDay = dates[0];
 }
@@ -95,10 +100,18 @@ function story(article, localDates, featured = false) {
   heading.append(anchor(article.title, article.url));
   const publisher = sources.get(article.source);
   const meta = node("p", null, "byline story-meta");
-  const source = phone.matches ? node("span", publisher.name, "source-tag")
-    : anchor(publisher.name, publisher.url, "source-tag");
-  meta.append(source, publicationDate(article.published, localDates));
-  return [section, heading, meta];
+  meta.append(node("span", publisher.name, "source-tag"), publicationDate(article.published, localDates));
+  const related = (relations.get(article.id) ?? []).filter(item => matchingIds.has(item.id));
+  if (!related.length) return [section, heading, meta];
+  const coverage = node("details", null, "related-coverage");
+  const list = node("ul");
+  for (const item of related) {
+    const row = node("li");
+    row.append(anchor(item.title, item.url), node("span", sources.get(item.source).name, "related-source"));
+    list.append(row);
+  }
+  coverage.append(node("summary", `Coberturas relacionadas (${related.length})`), list);
+  return [section, heading, meta, coverage];
 }
 
 function storyCard(article, localDates) {
@@ -166,7 +179,6 @@ async function arrangeMobile() {
   } else if (!enabled) document.documentElement.classList.remove("desktop-layout");
   if (phone.matches) elements["edition-overview"].after(elements.cover);
   else if (!desktopLayout) elements.noticias.before(elements.cover);
-  coverImage.loading = phone.matches ? "eager" : "lazy";
   if (edition) {
     updateMetadata(false);
     renderArticles();
@@ -188,7 +200,8 @@ function readingPosition() {
 }
 
 function storyList() {
-  return elements.cover.hidden ? exportArticles : exportArticles.slice(1);
+  const featuredId = elements.lead.dataset.articleId;
+  return featuredId ? exportArticles.filter(article => article.id !== featuredId) : exportArticles;
 }
 
 function upcomingEvents() {
@@ -213,14 +226,18 @@ function renderArticles(anchorUrl) {
   const searching = !!(filters.query.trim() || filters.category || filters.source);
   const filtered = searching || filters.order === "oldest";
   exportArticles = filterArticles(edition.articles, sources, filters);
-  const [featured] = exportArticles;
-  const showCover = !!featured && !filtered && currentSection === "noticias";
+  matchingIds = new Set(exportArticles.map(({ id }) => id));
+  const featured = !filtered && currentSection === "noticias" ? selectLead(exportArticles, relations) : undefined;
+  const showCover = !!featured;
   const desks = desktopLayout && showCover;
   elements.cover.hidden = !showCover;
   if (desktopLayout) desktop.showHome(desks, currentSection === "noticias" && !filtered);
   elements["edition-overview"].hidden = !showCover || !phone.matches;
   if (showCover) {
-    if (!coverImage.hasAttribute("src")) coverImage.src = coverImage.dataset.src;
+    if (!coverImage.hasAttribute("src")) {
+      coverSource.srcset = coverSource.dataset.srcset;
+      coverImage.src = coverImage.dataset.src;
+    }
     elements.lead.dataset.articleId = featured.id;
   } else {
     delete elements.lead.dataset.articleId;
@@ -240,7 +257,8 @@ function renderArticles(anchorUrl) {
   }
   const page = pageArticles(collection, visibleCount);
   const cardFor = article => storyCard(article, dates);
-  elements.list.replaceChildren(...(desks ? desktop.renderMesas(exportArticles, cardFor, expandedDesks, anchorUrl) : page.articles.map(cardFor)));
+  elements.list.replaceChildren(...(desks
+    ? desktop.renderMesas([featured, ...collection], cardFor, expandedDesks, anchorUrl) : page.articles.map(cardFor)));
   elements.list.setAttribute("aria-busy", "false");
   elements.more.hidden = desks || !page.hasMore;
   elements.download.disabled = !exportArticles.length;
@@ -332,6 +350,8 @@ function updateNewsOptions() {
 function selectSection(section, saved) {
   currentSection = section;
   const news = Object.hasOwn(labels, section);
+  const heading = labels[section] ?? byId(section === "agenda" ? "agenda-heading" : "services-heading").textContent;
+  document.title = `${heading} · Casares News`;
   elements.noticias.hidden = !news;
   elements.agenda.hidden = section !== "agenda";
   elements.servicios.hidden = section !== "servicios";
@@ -480,9 +500,22 @@ function updateMetadata(updateSources = true) {
       ? "Las últimas noticias de esta edición pueden estar desactualizadas." : "");
   }
   if (updateSources) {
+    const latest = new Map();
+    for (const article of edition.articles) {
+      const prior = latest.get(article.source);
+      if (!prior || timestamp(article.published) > timestamp(prior)) latest.set(article.source, article.published);
+    }
     elements["source-list"].replaceChildren(...edition.sources.map(source => {
       const row = node("li");
       row.append(anchor(source.name, source.url));
+      const date = latest.get(source.id);
+      const note = node("p", date ? "Última en esta edición: " : "Sin titulares en esta edición.", "source-date");
+      if (date) {
+        const time = node("time", shortDate.format(timestamp(date)));
+        time.dateTime = date;
+        note.append(time);
+      }
+      row.append(note);
       return row;
     }));
   }
@@ -498,6 +531,7 @@ function applyEdition(candidate, anchorUrl) {
   lastPayload = candidate.payload;
   updateMetadata(changed);
   if (!changed) return;
+  relations = relatedArticles(edition.articles);
   activeReadingKey = candidate.key;
   pendingEdition = undefined;
   elements["new-edition"].hidden = true;
