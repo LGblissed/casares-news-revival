@@ -365,6 +365,8 @@ async function captureMobileSurfaces(page, prefix) {
 
 async function verifyCoverageAndCapture() {
   const expected = edition.articles.map(({ id, url: href }) => ({ id, href }));
+  const leadId = leadFor(edition.articles)?.id;
+  const expectedCandidate = [...expected.filter(item => item.id === leadId), ...expected.filter(item => item.id !== leadId)];
   const metrics = {};
   for (const colorScheme of ["light", "dark"]) {
     const settings = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme };
@@ -378,7 +380,7 @@ async function verifyCoverageAndCapture() {
     await captureMobileSurfaces(candidate, `mobile-${colorScheme}-candidate`);
     await candidate.goto(url);
     await candidate.locator(stories).first().waitFor();
-    assert.deepEqual(await editionCoverage(candidate), expected);
+    assert.deepEqual(await editionCoverage(candidate), expectedCandidate);
     await candidate.close();
 
     if (!baselineRoot) continue;
