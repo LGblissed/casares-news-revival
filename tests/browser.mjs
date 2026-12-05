@@ -292,6 +292,48 @@ async function verifyResponsiveMatrix(variant = "demo") {
   for (const row of failures) console.error(`${variant}: ${row.failure}`);
   if (variant === "demo") {
     assert.equal(failures.length, 0, `Responsive matrix failed. Evidence: ${report}\n${failures.map(row => row.failure).join("\n")}`);
+    await verifyCompactHeadlines();
+  }
+}
+
+async function verifyCompactHeadlines() {
+  const compact = { viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true };
+  const cases = [
+    { title: "Cierre de los talleres de cultura en el Centro Cultural", font: "system-ui", colorScheme: "light" },
+    { title: "Entregaron certificados de la Diplomatura en Respuesta a Emergencias y Desastres",
+      font: "monospace", colorScheme: "dark" },
+  ];
+  const rows = [];
+  try {
+    for (const { title, font, colorScheme } of cases) {
+      const page = await browser.newPage({ ...compact, colorScheme });
+      try {
+        const article = { ...edition.articles[0], title };
+        await page.route("**/news.json", route => route.fulfill({ json: { ...edition, articles: [article] } }));
+        await page.goto(url);
+        const hero = page.locator(featured);
+        await hero.waitFor();
+        await hero.evaluate((link, family) => {
+          link.closest("#lead").style.setProperty("--sans", family);
+          return document.fonts.ready;
+        }, font);
+        const metrics = await firstScreen(page);
+        rows.push({ title, font, colorScheme, metrics });
+        assert.equal(await hero.textContent(), title);
+        assertFirstScreen("Compact headline with an alternate font", metrics, 1);
+        assert.ok(metrics.viewport.scrollWidth <= metrics.viewport.width);
+        assert.ok(metrics.introduction.cover.bottom <= metrics.introduction.overview.top,
+          "The compact edition overview must follow the cover visually");
+        await hero.focus();
+        await page.keyboard.press("Tab");
+        assert.equal(await page.evaluate(() => document.activeElement?.id), "agenda-shortcut",
+          "Keyboard reading order must place the edition overview after the cover");
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    await writeFile(resolve(snapshots, "compact-headlines.json"), JSON.stringify(rows, null, 2));
   }
 }
 
@@ -779,6 +821,34 @@ async function verifyMobileFeatureEdges() {
   assert.ok(await singleton.locator("#cover").isHidden());
   await singleton.getByRole("button", { name: "Limpiar filtros", exact: true }).click();
   assert.ok(await hero.isVisible());
+  const normalFont = await hero.evaluate(link => parseFloat(getComputedStyle(link).fontSize));
+  await singleton.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await hero.focus();
+  const enlarged = await hero.evaluate(link => {
+    const headline = link.closest("h3");
+    const cover = link.closest("#cover");
+    const range = document.createRange();
+    range.selectNodeContents(link);
+    const lines = [...range.getClientRects()];
+    const end = lines.at(-1);
+    const dock = document.querySelector(".sections").getBoundingClientRect().top;
+    const bounds = cover.getBoundingClientRect();
+    const withinCover = lines.every(rect =>
+      rect.top >= bounds.top && rect.bottom <= bounds.bottom && rect.left >= bounds.left && rect.right <= bounds.right);
+    window.scrollBy(0, end.bottom - dock + 12);
+    const finalLine = range.getClientRects()[lines.length - 1];
+    return {
+      withinCover,
+      visibleEnd: finalLine.top >= 0 && finalLine.bottom <= dock - 10,
+      fontSize: parseFloat(getComputedStyle(headline).fontSize),
+      horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
+      focused: document.activeElement === link,
+    };
+  });
+  assert.ok(enlarged.fontSize >= normalFont * 1.99, JSON.stringify(enlarged));
+  assert.ok(enlarged.withinCover && enlarged.visibleEnd && !enlarged.horizontalOverflow && enlarged.focused,
+    `The full long headline must remain reachable at 200% text size. ${JSON.stringify(enlarged)}`);
+  assert.equal(await hero.textContent(), longTitle);
   await singleton.close();
 
   const city = await browser.newPage(settings);

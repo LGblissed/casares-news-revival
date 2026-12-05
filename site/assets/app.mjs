@@ -18,6 +18,7 @@ const timeFormat = new Intl.DateTimeFormat("es-AR", { timeStyle: "short", timeZo
 const labels = { noticias: "Últimas noticias", ciudad: "Ciudad", cultura: "Cultura", deportes: "Deportes" };
 const navigation = [...document.querySelectorAll(".sections [data-section]")];
 const phone = matchMedia("(max-width: 760px), (max-width: 960px) and (max-height: 480px) and (orientation: landscape)");
+const compactPortrait = matchMedia("(max-width: 360px) and (max-height: 620px) and (orientation: portrait)");
 const header = document.querySelector("header.container");
 const coverImage = elements.cover.querySelector("img");
 const coverSource = elements.cover.querySelector("source");
@@ -169,6 +170,19 @@ function loadDesktop() {
   return desktopLoad;
 }
 
+function positionPhoneCover() {
+  if (!phone.matches) return;
+  const { cover } = elements;
+  const overview = elements["edition-overview"];
+  const { matches: compact } = compactPortrait;
+  if ((compact ? overview.previousElementSibling : overview.nextElementSibling) === cover) return;
+  // DOM order keeps the headline and the agenda shortcut in their visual tab order.
+  const focus = cover.contains(document.activeElement) ? document.activeElement : null;
+  if (compact) overview.before(cover);
+  else overview.after(cover);
+  focus?.focus({ preventScroll: true });
+}
+
 async function arrangeMobile() {
   if (!phone.matches && !desktop) desktop = await loadDesktop();
   const enabled = !phone.matches && !!desktop;
@@ -177,7 +191,7 @@ async function arrangeMobile() {
     desktop.arrange(enabled);
     if (!enabled && labels[currentSection]) elements["news-heading"].textContent = labels[currentSection];
   } else if (!enabled) document.documentElement.classList.remove("desktop-layout");
-  if (phone.matches) elements["edition-overview"].after(elements.cover);
+  if (phone.matches) positionPhoneCover();
   else if (!desktopLayout) elements.noticias.before(elements.cover);
   if (edition) {
     updateMetadata(false);
@@ -465,6 +479,8 @@ selectSection("noticias");
 await arrangeMobile();
 if (typeof phone.addEventListener === "function") phone.addEventListener("change", arrangeMobile);
 else phone.addListener?.(arrangeMobile);
+if (typeof compactPortrait.addEventListener === "function") compactPortrait.addEventListener("change", positionPhoneCover);
+else compactPortrait.addListener?.(positionPhoneCover);
 useHash(enterHistory(history.state));
 history.scrollRestoration = "manual";
 window.addEventListener("popstate", event => {
