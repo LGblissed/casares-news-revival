@@ -212,7 +212,16 @@ footer { display: flex; flex-direction: column; align-items: center; text-align:
   .brand-sun { display: inline-block; vertical-align: -.06em; margin-inline-end: .3rem; color: var(--gold); }
   .masthead p { display: none; }
   .utility .location { grid-area: 2 / 1 / 3 / 3; font-size: .8125rem; }
-  .utility .theme { grid-area: 1 / 2; background: var(--surface); }
+  .utility .theme {
+    grid-area: 1 / 2;
+    width: auto;
+    height: auto;
+    min-width: 44px;
+    min-height: 44px;
+    aspect-ratio: 1;
+    padding: 0 .25em;
+    background: var(--surface);
+  }
   .sections {
     position: fixed;
     z-index: 5;

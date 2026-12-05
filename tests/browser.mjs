@@ -297,16 +297,16 @@ async function verifyResponsiveMatrix(variant = "demo") {
 }
 
 async function verifyCompactHeadlines() {
-  const compact = { viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true };
+  const originalHeadline = "Entregaron certificados de la Diplomatura en Respuesta a Emergencias y Desastres";
   const cases = [
-    { title: "Cierre de los talleres de cultura en el Centro Cultural", font: "system-ui", colorScheme: "light" },
-    { title: "Entregaron certificados de la Diplomatura en Respuesta a Emergencias y Desastres",
-      font: "monospace", colorScheme: "dark" },
+    { width: 320, height: 568, title: "Cierre de los talleres de cultura en el Centro Cultural", font: "system-ui", colorScheme: "light" },
+    { width: 320, height: 568, title: originalHeadline, font: "monospace", colorScheme: "dark" },
+    { width: 375, height: 568, title: originalHeadline, font: "monospace", colorScheme: "light" },
   ];
   const rows = [];
   try {
-    for (const { title, font, colorScheme } of cases) {
-      const page = await browser.newPage({ ...compact, colorScheme });
+    for (const { width, height, title, font, colorScheme } of cases) {
+      const page = await browser.newPage({ viewport: { width, height }, isMobile: true, hasTouch: true, colorScheme });
       try {
         const article = { ...edition.articles[0], title };
         await page.route("**/news.json", route => route.fulfill({ json: { ...edition, articles: [article] } }));
