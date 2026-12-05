@@ -145,6 +145,7 @@ export function serviceEntries(container) {
 
 export function renderPractical(container, services, events) {
   const serviceGrid = element("div", "services-group");
+  serviceGrid.setAttribute("role", "group");
   serviceGrid.setAttribute("aria-label", "Servicios");
   for (const service of services) {
     const link = externalLink("", service.href, "service-card");
@@ -154,6 +155,7 @@ export function renderPractical(container, services, events) {
     serviceGrid.append(link);
   }
   const agendaGrid = element("div", "agenda-group");
+  agendaGrid.setAttribute("role", "group");
   agendaGrid.setAttribute("aria-label", "Próximas actividades");
   for (const event of events) {
     const link = externalLink("", event.url, "agenda-mini-card");

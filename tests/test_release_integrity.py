@@ -7,6 +7,7 @@ from unittest import TestCase, mock
 from uuid import uuid4
 from zipfile import ZipFile
 
+from edition import SourceError
 from scripts import package_release, production
 from scripts.release_integrity import MANIFEST, make_manifest, sha256, verify_local, verify_manifest
 
@@ -68,6 +69,15 @@ class ReleaseIntegrityTest(TestCase):
             with self.assertRaisesRegex(ValueError, "news.json"):
                 production.verify_public_bundle(COMMIT, DIGEST, expected)
 
+    def test_public_verifier_distinguishes_missing_file_from_unavailable_probe(self):
+        expected, _ = self.fixture(self.scratch, "candidate")
+        for status, error in ((404, ValueError), (410, ValueError), (503, SourceError)):
+            with self.subTest(status=status), mock.patch.object(
+                production, "fetch", side_effect=[(200, {}, (self.scratch / MANIFEST).read_bytes()), (status, {}, b"")],
+            ):
+                with self.assertRaisesRegex(error, str(status)):
+                    production.verify_public_bundle(COMMIT, DIGEST, expected)
+
     def test_manifest_requires_an_independent_digest_and_safe_inventory(self):
         files = {name: "0" * 64 for name in ("index.html", "news.json", "LICENSE", "source.zip", "../outside")}
         manifest = json.dumps({"version": 1, "commit": COMMIT, "editionDigest": DIGEST, "files": files}).encode()
@@ -98,11 +108,13 @@ class ReleaseIntegrityTest(TestCase):
         current = {"deployment": {"commit": COMMIT, "digest": DIGEST}}
         observe = mock.Mock()
         with mock.patch.object(production, "verify_public_bundle", side_effect=ValueError("mixed assets")):
-            preserved, _ = production.reconcile_release(saved, current, observe)
+            preserved, _, probe = production.reconcile_release(saved, current, observe)
+        self.assertEqual(probe, "mismatch")
         self.assertEqual(preserved["lastVerifiedPublication"], old)
         self.assertIn("pendingRelease", preserved)
         with mock.patch.object(production, "verify_public_bundle", return_value=current) as verify:
-            confirmed, _ = production.reconcile_release(saved, current, observe)
+            confirmed, _, probe = production.reconcile_release(saved, current, observe)
+        self.assertEqual(probe, "confirmed")
         verify.assert_called_once_with(COMMIT, DIGEST, manifest)
         self.assertFalse("pendingRelease" in confirmed)
         self.assertEqual(confirmed["lastVerifiedPublication"], current["deployment"])

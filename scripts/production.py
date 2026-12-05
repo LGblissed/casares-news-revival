@@ -193,7 +193,7 @@ def health(active, states, portal_failures, now):
 
 
 def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request=fetch, clock=None, wait=time.sleep,
-            observe=None):
+            observe=None, release_probe=None):
     active = authorized_sources(sources)
     previous = saved.get("edition")
     baseline = current or previous
@@ -216,8 +216,9 @@ def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request
                       or states[source["id"]]["status"] not in {"ok", "unchanged", "seed"})
     general_failure = bool(polled) and not any(states[source["id"]]["status"] in HEALTHY for source in active)
     public = (current or {}).get("deployment") or {}
+    # A validated news.json can still belong to an incomplete Pages publication.
     changed = (not current or public.get("commit") != commit or public_hash(current) != digest
-               or public.get("hasLive") != has_live)
+               or public.get("hasLive") != has_live or release_probe == "mismatch")
     acquired = has_live or any(states[source["id"]]["status"] in HEALTHY for source in active)
     # If the delivered baseline cannot be validated, only repair from a durable
     # copy after two failed probes. An empty runner may never replace the site.
@@ -243,7 +244,7 @@ def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request
     elif last_published and not sealed:
         # Adopt the independent snapshot baseline for installations predating manifests.
         state["lastVerifiedPublication"] = last_published
-    already_published = bool(current) and not changed
+    already_published = bool(current) and not changed and release_probe != "unavailable"
     if not live:
         collection_outcome = "not-requested"
     elif not polled:
@@ -263,8 +264,10 @@ def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request
         "deferredSources": sorted(source["id"] for source in active if live and source["id"] not in polled),
         "collectionRequested": live,
         "collectionOutcome": collection_outcome,
-        "artifactVerification": ("previously-confirmed" if same_confirmed and "confirmedRelease" in saved else
-                                 "pending" if "pendingRelease" in saved else "not-checked"),
+        "artifactVerification": release_probe or (
+            "previously-confirmed" if same_confirmed and "confirmedRelease" in saved else
+            "pending" if "pendingRelease" in saved else "not-checked"
+        ),
     }
     new_incidents = incidents - set(saved.get("incidents", []))
     lines += ["", f"Commit: `{commit}`. Public hash: `{digest}`. Publish required: {should_publish}."]
@@ -310,6 +313,8 @@ def verify_public_bundle(commit, digest, manifest_sha256):
     def read(name):
         url = PUBLIC_URL if name == "index.html" else PUBLIC_URL + name
         status, _, content = fetch(url, {"Cache-Control": "no-cache"}, limit=MAX_FILE_BYTES)
+        if status in {404, 410}:
+            raise ValueError(f"Public release resource is missing (HTTP {status}): {name}")
         if status != 200:
             raise SourceError(f"Public release resource returned HTTP {status}: {name}")
         return content
@@ -369,12 +374,13 @@ def reconcile_release(saved, current, observe):
     pending = saved.get("pendingRelease")
     identity = (current or {}).get("deployment") or {}
     if not isinstance(pending, dict) or any(identity.get(key) != pending.get(key) for key in ("commit", "digest")):
-        return saved, current
+        return saved, current, None
     try:
         current = verify_public_bundle(pending["commit"], pending["digest"], pending["manifestSha256"])
     except (SourceError, ValueError, subprocess.CalledProcessError, AttributeError, KeyError, TypeError) as error:
-        observe("release-probe-failed", at=datetime.now(UTC).isoformat(), error=type(error).__name__)
-        return saved, current
+        verdict = "mismatch" if isinstance(error, ValueError) else "unavailable"
+        observe("release-probe-failed", at=datetime.now(UTC).isoformat(), error=type(error).__name__, outcome=verdict)
+        return saved, current, verdict
     confirmed_at = datetime.now(UTC).isoformat()
     identity = current["deployment"]
     state = {key: value for key, value in saved.items() if key != "pendingRelease"}
@@ -384,7 +390,7 @@ def reconcile_release(saved, current, observe):
                                         if key in identity}
     observe("release-observed", at=confirmed_at, publicCommit=identity["commit"], digest=identity["digest"],
             manifestSha256=pending["manifestSha256"])
-    return state, current
+    return state, current, "confirmed"
 
 
 def main():
@@ -432,7 +438,7 @@ def main():
         print(f"Public edition probe failed: {type(error).__name__}")
         observe("edition-probe-failed", at=datetime.now(UTC).isoformat(), error=type(error).__name__)
         current = None
-    reconciled, current = reconcile_release(saved, current, observe)
+    reconciled, current, release_probe = reconcile_release(saved, current, observe)
     if current:
         last = saved.get("lastVerifiedPublication") or {}
         observe_public(observe, current, datetime.now(UTC).isoformat(),
@@ -441,7 +447,8 @@ def main():
         validate_snapshot(saved["edition"])
     config = [read_json(ROOT / "data" / name) for name in ("sources.json", "seed.json", "agenda.json")]
     state, edition, incidents, lines = prepare(*config, reconciled, current, datetime.now(UTC), args.commit,
-                                               live=args.mode == "live", clock=lambda: datetime.now(UTC), observe=observe)
+                                               live=args.mode == "live", clock=lambda: datetime.now(UTC), observe=observe,
+                                               release_probe=release_probe)
     if edition:
         validate_snapshot(edition)
         shutil.copytree(ROOT / "site", ROOT / "dist", dirs_exist_ok=True)

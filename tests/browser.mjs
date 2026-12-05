@@ -705,6 +705,9 @@ async function verifyDesktopMesas() {
         assert.ok(row.metrics.featuredHeadline.fits, diagnostic);
         await assertTheme(page, colorScheme === "dark", true, diagnostic);
         if (width !== 1440) continue;
+        const practical = page.locator("#desktop-practical");
+        assert.ok(await practical.getByRole("group", { name: "Servicios", exact: true }).isVisible(), diagnostic);
+        assert.ok(await practical.getByRole("group", { name: "Próximas actividades", exact: true }).isVisible(), diagnostic);
         await assertServiceGrid(page, "#desktop-practical .services-group", [2, 2, 2, 1]);
         for (const [name, selector] of [["central", ".wire-section"], ["mesas", ".mesa-band"], ["practica", ".practica-grid"], ["pie", "footer"]]) {
           await page.locator(selector).first().screenshot({ path: resolve(snapshots, `${label}-${name}.png`) });

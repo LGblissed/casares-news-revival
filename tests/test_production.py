@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from edition import SourceError, collect, parse_events, public_edition, read_json, retry_time, seed_state, write_json
@@ -43,9 +43,9 @@ class ProductionTests(unittest.TestCase):
             return 200, {"ETag": '"fixture"'}, RSS
         return get
 
-    def cycle(self, now, saved, current, *, live=True, news_ok=True):
+    def cycle(self, now, saved, current, *, live=True, news_ok=True, release_probe=None):
         return prepare(self.sources, self.seed, self.agenda, saved, current, now, COMMIT, live=live,
-                       request=self.request(news_ok))
+                       request=self.request(news_ok), release_probe=release_probe)
 
     def test_new_records_publish_once_and_scheduled_checks_do_not_redeploy(self):
         state, edition, _, _ = self.cycle(NOW, {}, self.baseline)
@@ -96,6 +96,48 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(alerts, {"portal"})
         _, _, alerts, _ = self.cycle(NOW, second, None, live=False)
         self.assertFalse(alerts)
+
+    def test_pending_publication_repairs_mismatch_but_never_republishes_for_a_probe_outage(self):
+        state, edition, _, _ = self.cycle(NOW, {}, self.baseline)
+        digest = edition["deployment"]["digest"]
+        last_verified = {"commit": "e" * 40, "digest": "e" * 64}
+        pending = {"commit": COMMIT, "digest": digest, "manifestSha256": "c" * 64}
+        state.update(lastVerifiedPublication=last_verified, pendingRelease=pending)
+        for error, expected_probe, expected_publication in (
+            (ValueError("old index.html with new news.json"), "mismatch", "required"),
+            (SourceError("manifest probe timed out"), "unavailable", "unverified"),
+        ):
+            with self.subTest(probe=expected_probe):
+                observe = Mock()
+                retained = state
+                with patch.object(production, "verify_public_bundle", side_effect=error):
+                    for hours in (3, 6):
+                        due = NOW + timedelta(hours=hours)
+                        reconciled, current, probe = production.reconcile_release(retained, edition, observe)
+                        retained, candidate, _, lines = self.cycle(due, reconciled, current, release_probe=probe)
+                        outcome = next(json.loads(line.removeprefix("Casares outcome: ")) for line in lines
+                                       if line.startswith("Casares outcome: "))
+                        self.assertEqual(observe.call_args.args, ("release-probe-failed",))
+                        self.assertEqual(observe.call_args.kwargs["outcome"], expected_probe)
+                        self.assertEqual(outcome["publication"], expected_publication)
+                        self.assertEqual(outcome["artifactVerification"], expected_probe)
+                        self.assertEqual(retained["edition"], state["edition"])
+                        self.assertEqual(retained["lastVerifiedPublication"], last_verified)
+                        self.assertEqual(retained["pendingRelease"], pending)
+                        self.assertEqual(retained["collectors"]["municipalidad"]["lastSuccess"], due.isoformat())
+                        if expected_probe == "mismatch":
+                            self.assertEqual(candidate["deployment"]["digest"], digest)
+                        else:
+                            self.assertIsNone(candidate)
+        with patch.object(production, "verify_public_bundle", return_value=edition):
+            reconciled, current, probe = production.reconcile_release(retained, edition, observe)
+        verified, candidate, _, lines = self.cycle(due, reconciled, current, live=False, release_probe=probe)
+        outcome = next(json.loads(line.removeprefix("Casares outcome: ")) for line in lines
+                       if line.startswith("Casares outcome: "))
+        self.assertIsNone(candidate)
+        self.assertNotIn("pendingRelease", verified)
+        self.assertEqual(outcome["publication"], "verified")
+        self.assertEqual(outcome["artifactVerification"], "confirmed")
 
     def test_acquisition_fallback_category_preserves_the_curated_topic(self):
         source = next(source for source in self.sources if source["id"] == "casares-multimedios")
