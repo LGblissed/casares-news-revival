@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import test from "node:test";
-import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, publicationTime, readingKey, sectionArticles, verifyEdition } from "../site/assets/model.mjs";
+import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, publicationTime, readingKey, relatedArticles,
+  sectionArticles, selectLead, verifyEdition } from "../site/assets/model.mjs";
 import { formats, serialize } from "../site/assets/semantic.mjs";
 import { desktopDate, partitionEdition } from "../site/assets/desktop.mjs";
 
@@ -10,7 +11,7 @@ const sources = verifyEdition(edition);
 const defaults = { query: "", category: "", source: "", order: "newest" };
 
 const mobileFiles = ["index.html", "assets/app.mjs", "assets/model.mjs", "assets/style.css",
-    "assets/theme.js", "assets/cover-casares.webp", "assets/favicon.ico"];
+    "assets/theme.js", "assets/cover-casares-mobile.webp", "assets/favicon.ico"];
 
 test("the initial mobile resources fit 300 KiB for demo and representative public snapshots", () => {
   const files = Object.fromEntries(mobileFiles.map(name => [name, statSync(new URL(`../dist/${name}`, import.meta.url)).size]));
@@ -66,16 +67,21 @@ test("desktop dates distinguish local midnight, a different year and dates witho
   assert.match(desktopDate("2027-01-01T02:50:00Z", now).full, /31 de diciembre de 2026 · 23:50 h/);
 });
 
-test("the built site uses the single local Casares cover", () => {
+test("the built site uses two sizes of the locally attributed Casares cover", () => {
   const assets = new URL("../dist/assets/", import.meta.url);
-  assert.deepEqual(readdirSync(assets).filter(file => /\.(?:jpg|png|webp)$/i.test(file)), ["cover-casares.webp"]);
-  const bytes = readFileSync(new URL("cover-casares.webp", assets));
-  assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
-  assert.equal(bytes.toString("ascii", 8, 12), "WEBP");
+  const covers = ["cover-casares-mobile.webp", "cover-casares.webp"];
+  assert.deepEqual(readdirSync(assets).filter(file => /\.(?:jpg|png|webp)$/i.test(file)).sort(), covers);
+  for (const name of covers) {
+    const bytes = readFileSync(new URL(name, assets));
+    assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
+    assert.equal(bytes.toString("ascii", 8, 12), "WEBP");
+  }
+  assert.ok(statSync(new URL(covers[0], assets)).size < statSync(new URL(covers[1], assets)).size);
   const html = readFileSync(new URL("../dist/index.html", import.meta.url), "utf8");
   assert.deepEqual([...html.matchAll(/<img\b[^>]*\sdata-src="([^"]+)"/g)].map(match => match[1]), ["assets/cover-casares.webp"]);
+  assert.match(html, /<source\b[^>]*\sdata-srcset="assets\/cover-casares-mobile\.webp"/);
   assert.doesNotMatch(html, /<img\b[^>]*\ssrc="/);
-  assert.match(html, /<figcaption>Ilustración editorial · Carlos Casares al atardecer\.<\/figcaption>/);
+  assert.match(html, /<figcaption>[^<]*ChatGPT[^<]*Lautaro Grondona[^<]*<\/figcaption>/);
 });
 
 test("the edition has unique, traceable records in publication order", () => {
@@ -232,4 +238,75 @@ test("RDF distinguishes the Ruta5 publisher from the editorial channel", () => {
   const triples = serialize("nt", [item], sources);
   assert.ok(triples.includes("<https://schema.org/publisher> <https://noticiasruta5.com/>"));
   assert.ok(triples.includes("<http://www.w3.org/ns/prov#wasDerivedFrom> <" + channel + ">"));
+});
+
+function editorialArticle(id, source, title, extras = {}) {
+  return Object.freeze({ id, source, title, url: `https://${source}.example.test/${id}`, published: "2026-12-04T14:44:00Z",
+    category: "Educación", kind: "news", ...extras });
+}
+
+const isfdRuta5 = editorialArticle("ruta5-isfd", "ruta5",
+  "Inscripciones para las carreras del Instituto Superior de Formación Docente",
+  { url: "https://noticiasruta5.com/nota/8173/inscripciones-para-las-carreras-del-instituto-superior-de-formacion-docente/" });
+const isfdCasaresHoy = editorialArticle("casareshoy-isfd", "casares-hoy",
+  "Abren las inscripciones para las carreras del Instituto Superior de Formación Docente y Técnica",
+  { published: "2026-12-03T13:50:54Z",
+    url: "https://casareshoy.com.ar/abren-las-inscripciones-para-las-carreras-del-instituto-superior-de-formacion-docente-y-tecnica/" });
+
+test("cross-medium suggestions preserve both independently attributed ISFD records", () => {
+  const title = "ACCUDI realizará un taller navideño gratuito para niños y niñas";
+  const accudi = editorialArticle("accudi", "casares-hoy", title, { category: "Comunidad", published: "2026-12-03T13:41:47Z" });
+  const accudiCopy = editorialArticle("accudi-2", "ruta5", title, { category: "Cultura", published: "2026-12-03" });
+  const articles = Object.freeze([isfdRuta5, isfdCasaresHoy, accudi, accudiCopy]);
+  const map = relatedArticles(articles);
+  assert.deepEqual(map.get(isfdRuta5.id), [isfdCasaresHoy]);
+  assert.deepEqual(map.get(isfdCasaresHoy.id), [isfdRuta5]);
+  assert.deepEqual(map.get(accudi.id), [accudiCopy]);
+  assert.deepEqual(map.get(accudiCopy.id), [accudi]);
+  assert.notEqual(isfdRuta5.url, isfdCasaresHoy.url);
+  assert.equal(articles.length, 4);
+});
+
+test("similar accident headlines, conflicting numbers, reversed actors and stale reissues stay separate", () => {
+  const intersection = "Chocaron dos autos en la esquina de la avenida Maya y ";
+  const intervention = "Entregaron mochilas y cuadernos a estudiantes de la Escuela ";
+  const sameTitle = "El Hospital Municipal coordinó una jornada gratuita de vacunación";
+  const cases = [
+    [editorialArticle("acc-a", "a", intersection + "Falucho"), editorialArticle("acc-b", "b", intersection + "Buenos Aires")],
+    [editorialArticle("num-a", "a", intervention + "12"), editorialArticle("num-b", "b", intervention + "25")],
+    [editorialArticle("role-a", "a", "Hospital Municipal donó equipos sanitarios al Centro Comunitario"),
+      editorialArticle("role-b", "b", "Centro Comunitario donó equipos sanitarios al Hospital Municipal")],
+    [editorialArticle("same-source-a", "a", sameTitle), editorialArticle("same-source-b", "a", sameTitle)],
+    [editorialArticle("old", "a", sameTitle, { published: "2026-12-01T09:00:00Z" }),
+      editorialArticle("new", "b", sameTitle)],
+  ];
+  for (const articles of cases) assert.equal(relatedArticles(articles).size, 0, articles.map(item => item.id).join(", "));
+});
+
+test("cross-medium suggestions never transitively group matches across the time window", () => {
+  const title = "El Hospital Municipal coordinó una jornada gratuita de vacunación";
+  const a = editorialArticle("a", "a", title, { published: "2026-12-01T09:00:00Z" });
+  const b = editorialArticle("b", "b", title, { published: "2026-12-02T18:00:00Z" });
+  const c = editorialArticle("c", "c", title, { published: "2026-12-04T03:00:00Z" });
+  const map = relatedArticles([a, c, b]);
+  assert.deepEqual(map.get(a.id), [b]);
+  assert.deepEqual(map.get(b.id), [c, a]);
+  assert.deepEqual(map.get(c.id), [b]);
+});
+
+test("the lead uses a bounded recency window, civic priority, corroboration and stable ties", () => {
+  const newest = editorialArticle("newest", "toro", "El estadio recibió la última fecha del torneo",
+    { category: "Deportes", published: "2026-12-04T22:30:00Z" });
+  const otherCivic = editorialArticle("civic", "online", "El municipio amplió los servicios de la biblioteca",
+    { category: "Municipio", published: "2026-12-04T21:00:00Z" });
+  const notice = editorialArticle("notice", "municipalidad", "Llamado a licitación", { kind: "notice" });
+  const old = editorialArticle("old", "a", "El hospital amplió la atención", { category: "Salud", published: "2026-12-01" });
+  const articles = Object.freeze([isfdCasaresHoy, newest, old, otherCivic, notice, isfdRuta5]);
+  assert.equal(selectLead(articles, relatedArticles(articles)), isfdRuta5);
+  const reversed = [...articles].reverse();
+  assert.equal(selectLead(reversed, relatedArticles(reversed)), isfdRuta5);
+  assert.equal(selectLead([old, newest]), newest);
+  assert.equal(selectLead([notice]), notice);
+  assert.equal(selectLead([]), undefined);
+  assert.equal(selectLead([editorialArticle("z", "a", "Árboles"), editorialArticle("a", "b", "Biblioteca")]).id, "a");
 });

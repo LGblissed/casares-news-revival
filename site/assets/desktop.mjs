@@ -49,6 +49,7 @@ function element(tag, classes, value) {
 function externalLink(title, href, classes) {
   const link = element("a", classes, title);
   link.href = href;
+  link.setAttribute("aria-describedby", "external-link-note");
   return link;
 }
 
@@ -211,7 +212,7 @@ export function createDesktopView(elements, navigate, getEdition, applySearch) {
     extras.forEach(control => { control.hidden = !active; });
     if (active) {
       phoneSourcesOpen = sourcesPanel.open;
-      footer.append(sourcesPanel, elements.avanzado);
+      footer.insertBefore(sourcesPanel, elements.avanzado);
       sourcesPanel.open = deskSourcesOpen;
       elements.filters.prepend(elements["category-rail"]);
       masthead.append(elements["edition-date"]);
@@ -222,7 +223,7 @@ export function createDesktopView(elements, navigate, getEdition, applySearch) {
       headerObserver?.observe(header);
     } else {
       deskSourcesOpen = sourcesPanel.open;
-      elements.servicios.parentElement.append(sourcesPanel, elements.avanzado);
+      elements.servicios.parentElement.append(sourcesPanel);
       sourcesPanel.open = phoneSourcesOpen;
       elements.filters.after(elements["category-rail"]);
       editionBar.prepend(elements["edition-date"]);

@@ -161,6 +161,7 @@ jobs:
           CASARES_BROWSER_CHANNEL: chrome
           CASARES_SMOKE_ONLY: '1'
           CASARES_LIVE_DIST: .preview/candidate
+          CASARES_MANIFEST_SHA: ${{ needs.prepare.outputs.manifest }}
 
   deploy:
     needs: [prepare, candidate-smoke]
@@ -173,6 +174,8 @@ jobs:
       id-token: write
     environment:
       name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/deploy-pages@v4
@@ -198,6 +201,44 @@ jobs:
         run: |
           python scripts/production.py verify --commit "$VERIFIED_COMMIT" --digest "$PUBLIC_DIGEST" \
             --manifest-sha256 "$MANIFEST_SHA"
+
+  public-smoke:
+    needs: [prepare, deploy]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      # Use the workflow's verifier even when preparation falls back to an earlier green CI.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: ${{ needs.prepare.outputs.artifact }}
+          path: .preview/pages-artifact
+      - name: Unpack the pinned release for comparison
+        run: |
+          mkdir -p .preview/candidate
+          tar -xf .preview/pages-artifact/artifact.tar -C .preview/candidate
+      - run: npm install --ignore-scripts --omit=optional --no-package-lock
+      - name: Read the published edition in Chromium and compare sealed resources
+        run: |
+          test -n "$CASARES_PUBLIC_URL"
+          node tests/browser.mjs
+        env:
+          CASARES_BROWSER_CHANNEL: chrome
+          CASARES_SMOKE_ONLY: '1'
+          CASARES_LIVE_DIST: .preview/candidate
+          CASARES_MANIFEST_SHA: ${{ needs.prepare.outputs.manifest }}
+          CASARES_PUBLIC_URL: ${{ needs.deploy.outputs.url }}
 
   attention:
     needs: prepare

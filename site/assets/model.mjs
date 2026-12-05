@@ -17,6 +17,63 @@ export function publicationTime(value) {
   return Date.parse(value);
 }
 
+const HOUR = 3_600_000;
+const CIVIC_TOPICS = new Set(["Salud", "Educación", "Municipio", "Comunidad"]);
+const TITLE_STOPWORDS = new Set("los las una uno unos unas del para por con sin que como sobre entre ante este esta estan son sus fue fueron ser tiene desde hasta tras carlos casares casarense".split(" "));
+
+function headlineSignature(article) {
+  const tokens = searchable(article.title).match(/[\p{Letter}\p{Number}]+/gu) ?? [];
+  return {
+    article,
+    published: publicationTime(article.published),
+    text: tokens.join(" "),
+    terms: new Set(tokens.filter(term => term.length >= 3 && !TITLE_STOPWORDS.has(term))),
+    numbers: [...new Set(tokens.filter(term => /^\d+$/u.test(term)))].sort().join(" "),
+  };
+}
+
+function headlinesAgree(a, b) {
+  if (a.article.source === b.article.source || a.article.url === b.article.url ||
+      a.article.kind === "notice" || b.article.kind === "notice" || a.numbers !== b.numbers) return false;
+  const [shorter, longer] = a.terms.size <= b.terms.size ? [a, b] : [b, a];
+  if (a.text === b.text) return shorter.terms.size >= 4;
+  if (shorter.terms.size < 5) return false;
+  // An expanded headline can add detail, but should preserve the order of its key terms.
+  const terms = [...shorter.terms];
+  let index = 0;
+  for (const term of longer.terms) if (term === terms[index]) index++;
+  return index === terms.length;
+}
+
+export function relatedArticles(articles) {
+  const headlines = articles.map(headlineSignature).sort((a, b) => b.published - a.published ||
+    a.article.id.localeCompare(b.article.id));
+  const matches = new Map();
+  for (const [index, item] of headlines.entries()) {
+    for (let next = index + 1; next < headlines.length; next++) {
+      const candidate = headlines[next];
+      if (item.published - candidate.published > 48 * HOUR) break;
+      if (!headlinesAgree(item, candidate)) continue;
+      for (const [original, related] of [[item.article, candidate.article], [candidate.article, item.article]]) {
+        if (!matches.has(original.id)) matches.set(original.id, []);
+        matches.get(original.id).push(related);
+      }
+    }
+  }
+  return matches;
+}
+
+export function selectLead(articles, relations = new Map()) {
+  const newest = Math.max(...articles.map(article => publicationTime(article.published)));
+  // Judge recency relative to the published edition, including when reading an archived snapshot.
+  const recent = articles.filter(article => newest - publicationTime(article.published) <= 36 * HOUR);
+  const priority = article => article.kind === "notice" ? 0 : CIVIC_TOPICS.has(article.category) ? 2 : 1;
+  return recent.sort((a, b) => priority(b) - priority(a) ||
+    Number(!!relations.get(b.id)?.length) - Number(!!relations.get(a.id)?.length) ||
+    publicationTime(b.published) - publicationTime(a.published) ||
+    a.id.localeCompare(b.id))[0];
+}
+
 export function sectionArticles(articles, section) {
   if (section === "ciudad") return articles.filter(article => !["Cultura", "Deportes"].includes(article.category));
   if (section === "cultura") return articles.filter(article => article.category === "Cultura");

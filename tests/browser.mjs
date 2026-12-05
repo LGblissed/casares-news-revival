@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { chromium, webkit } from "playwright";
-import { verifyEdition } from "../site/assets/model.mjs";
+import { relatedArticles, selectLead, verifyEdition } from "../site/assets/model.mjs";
 
 const liveRoot = process.env.CASARES_LIVE_DIST;
 const smokeOnly = process.env.CASARES_SMOKE_ONLY === "1";
+const publishedUrl = process.env.CASARES_PUBLIC_URL;
+const expectedManifest = process.env.CASARES_MANIFEST_SHA;
 assert.ok(!smokeOnly || liveRoot, "CASARES_SMOKE_ONLY requires the packaged directory in CASARES_LIVE_DIST");
+if (publishedUrl) {
+  assert.equal(publishedUrl, "https://lgblissed.github.io/casares-news-revival/");
+  assert.ok(smokeOnly && expectedManifest, "Public smoke requires the sealed package and its trusted manifest SHA");
+}
 const edition = smokeOnly ? null : JSON.parse(await readFile(new URL("../dist/news.json", import.meta.url), "utf8"));
 const snapshots = resolve(process.env.CASARES_SCREENSHOTS || ".preview/screenshots");
 const stories = "#list .story";
@@ -23,6 +30,7 @@ const serviceLinks = [
   ["Gobierno Abierto", "https://gobabierto.ar/carloscasares/"],
 ];
 const frozenTime = new Date("2026-12-03T12:00:00-03:00");
+const leadFor = articles => selectLead(articles, relatedArticles(articles));
 const downloads = resolve(snapshots, "downloads");
 if (!smokeOnly) await mkdir(downloads, { recursive: true });
 const axePath = smokeOnly ? null : createRequire(import.meta.url).resolve("axe-core/axe.min.js");
@@ -37,6 +45,7 @@ const files = new Map([
   ["assets/app.mjs", "dist/assets/app.mjs"], ["assets/model.mjs", "dist/assets/model.mjs"],
   ["assets/desktop.mjs", "dist/assets/desktop.mjs"], ["assets/desktop.css", "dist/assets/desktop.css"],
   ["assets/semantic.mjs", "dist/assets/semantic.mjs"], ["assets/cover-casares.webp", "dist/assets/cover-casares.webp"],
+  ["assets/cover-casares-mobile.webp", "dist/assets/cover-casares-mobile.webp"],
   ["assets/favicon.ico", "dist/assets/favicon.ico"], ["legacy", "tests/fixtures/historical.html"],
 ]);
 const server = createServer(async (request, response) => {
@@ -63,7 +72,7 @@ const server = createServer(async (request, response) => {
 });
 await new Promise(resolveReady => server.listen(0, "127.0.0.1", resolveReady));
 const url = `http://127.0.0.1:${server.address().port}/demo/`;
-const publicSite = new URL("../casares-news-revival/", url).href;
+const publicSite = publishedUrl || new URL("../casares-news-revival/", url).href;
 let browser;
 
 async function firstScreen(page) {
@@ -173,8 +182,10 @@ async function measurePage(label, options) {
   await page.screenshot({ path: resolve(snapshots, `${label}-first-screen.png`) });
   assert.ok(Math.abs(artwork.width / artwork.height - 16 / 9) < 0.03);
   assert.match(artwork.alt, /Carlos Casares/);
-  assert.equal(artwork.url, new URL("assets/cover-casares.webp", url).href);
-  assert.equal(await page.locator(".cover figcaption").textContent(), "Ilustración editorial · Carlos Casares al atardecer.");
+  const cover = options.isMobile ? "cover-casares-mobile.webp" : "cover-casares.webp";
+  assert.equal(artwork.url, new URL(`assets/${cover}`, url).href);
+  assert.deepEqual([...new Set(requests.filter(path => /cover-casares(?:-mobile)?\.webp$/.test(path)))], [artwork.url]);
+  assert.match(await page.locator(".cover figcaption").textContent(), /ChatGPT.*Lautaro Grondona/u);
   const metrics = await page.evaluate(async () => {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const nav = performance.getEntriesByType("navigation")[0];
@@ -281,6 +292,48 @@ async function verifyResponsiveMatrix(variant = "demo") {
   for (const row of failures) console.error(`${variant}: ${row.failure}`);
   if (variant === "demo") {
     assert.equal(failures.length, 0, `Responsive matrix failed. Evidence: ${report}\n${failures.map(row => row.failure).join("\n")}`);
+    await verifyCompactHeadlines();
+  }
+}
+
+async function verifyCompactHeadlines() {
+  const originalHeadline = "Entregaron certificados de la Diplomatura en Respuesta a Emergencias y Desastres";
+  const cases = [
+    { width: 320, height: 568, title: "Cierre de los talleres de cultura en el Centro Cultural", font: "system-ui", colorScheme: "light" },
+    { width: 320, height: 568, title: originalHeadline, font: "monospace", colorScheme: "dark" },
+    { width: 375, height: 568, title: originalHeadline, font: "monospace", colorScheme: "light" },
+  ];
+  const rows = [];
+  try {
+    for (const { width, height, title, font, colorScheme } of cases) {
+      const page = await browser.newPage({ viewport: { width, height }, isMobile: true, hasTouch: true, colorScheme });
+      try {
+        const article = { ...edition.articles[0], title };
+        await page.route("**/news.json", route => route.fulfill({ json: { ...edition, articles: [article] } }));
+        await page.goto(url);
+        const hero = page.locator(featured);
+        await hero.waitFor();
+        await hero.evaluate((link, family) => {
+          link.closest("#lead").style.setProperty("--sans", family);
+          return document.fonts.ready;
+        }, font);
+        const metrics = await firstScreen(page);
+        rows.push({ title, font, colorScheme, metrics });
+        assert.equal(await hero.textContent(), title);
+        assertFirstScreen("Compact headline with an alternate font", metrics, 1);
+        assert.ok(metrics.viewport.scrollWidth <= metrics.viewport.width);
+        assert.ok(metrics.introduction.cover.bottom <= metrics.introduction.overview.top,
+          "The compact edition overview must follow the cover visually");
+        await hero.focus();
+        await page.keyboard.press("Tab");
+        assert.equal(await page.evaluate(() => document.activeElement?.id), "agenda-shortcut",
+          "Keyboard reading order must place the edition overview after the cover");
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    await writeFile(resolve(snapshots, "compact-headlines.json"), JSON.stringify(rows, null, 2));
   }
 }
 
@@ -354,6 +407,8 @@ async function captureMobileSurfaces(page, prefix) {
 
 async function verifyCoverageAndCapture() {
   const expected = edition.articles.map(({ id, url: href }) => ({ id, href }));
+  const leadId = leadFor(edition.articles)?.id;
+  const expectedCandidate = [...expected.filter(item => item.id === leadId), ...expected.filter(item => item.id !== leadId)];
   const metrics = {};
   for (const colorScheme of ["light", "dark"]) {
     const settings = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme };
@@ -367,7 +422,7 @@ async function verifyCoverageAndCapture() {
     await captureMobileSurfaces(candidate, `mobile-${colorScheme}-candidate`);
     await candidate.goto(url);
     await candidate.locator(stories).first().waitFor();
-    assert.deepEqual(await editionCoverage(candidate), expected);
+    assert.deepEqual(await editionCoverage(candidate), expectedCandidate);
     await candidate.close();
 
     if (!baselineRoot) continue;
@@ -580,7 +635,8 @@ async function verifyMobileReading() {
   const filters = page.getByRole("button", { name: "Filtros", exact: true });
   const categoryRail = page.getByRole("group", { name: "Categorías", exact: true });
   const hero = page.locator("#lead h3 a");
-  assert.equal(await hero.getAttribute("href"), edition.articles[0].url);
+  const homeLead = leadFor(edition.articles);
+  assert.equal(await hero.getAttribute("href"), homeLead.url);
   assert.equal(await page.locator("#edition-articles").textContent(), String(edition.articles.length));
   assert.equal(await page.locator("#edition-sources").textContent(), String(new Set(edition.articles.map(article => article.source)).size));
   const upcomingCount = Number(await page.locator("#edition-events").textContent());
@@ -617,10 +673,10 @@ async function verifyMobileReading() {
   assert.equal(await search.inputValue(), "");
   assert.equal(await page.locator("#source").inputValue(), "");
   assert.equal(await page.locator(stories).count(), 6);
-  assert.equal(await hero.getAttribute("href"), edition.articles[0].url);
-  assert.equal(await page.locator(`${stories} h3 a`).first().getAttribute("href"), edition.articles[1].url);
+  assert.equal(await hero.getAttribute("href"), homeLead.url);
+  assert.equal(await page.locator(`${stories} h3 a`).first().getAttribute("href"), edition.articles.find(item => item.id !== homeLead.id).url);
   const date = page.locator("#lead time");
-  assert.match(await date.textContent(), /^Ayer,/);
+  assert.equal(await date.getAttribute("datetime"), homeLead.published);
   assert.match(await date.getAttribute("title"), /2026/);
   assert.equal(await page.locator(stories).first().getByRole("link").count(), 1);
   const articleUrl = await hero.getAttribute("href");
@@ -686,6 +742,62 @@ async function verifyMobileReading() {
   await page.close();
 }
 
+async function verifyEditorialPresentation() {
+  const options = { locale: "es-AR", timezoneId: "America/Argentina/Buenos_Aires" };
+  const desktop = await browser.newPage({ ...options, viewport: { width: 1440, height: 900 } });
+  const mobile = await browser.newPage({ ...options, viewport: { width: 375, height: 812 },
+    isMobile: true, hasTouch: true, deviceScaleFactor: 3 });
+  try {
+    for (const page of [desktop, mobile]) {
+      await page.clock.setFixedTime(frozenTime);
+      await page.goto(url);
+      const title = page.locator(featured);
+      await title.waitFor();
+      assert.equal(await page.title(), "Últimas noticias · Casares News");
+      assert.equal(await title.getAttribute("aria-describedby"), "external-link-note");
+      assert.match(await page.locator("#external-link-note").textContent(), /Enlace externo/u);
+      assert.ok(await page.locator("#lead .source-tag").evaluate(node => parseFloat(getComputedStyle(node).fontSize) >= 14));
+      assert.ok(await page.locator("#lead time").evaluate(node => parseFloat(getComputedStyle(node).fontSize) >= 14));
+      assert.ok(await page.locator("#lead .label").evaluate(node => parseFloat(getComputedStyle(node).fontSize) >= 13));
+      await title.focus();
+      await page.keyboard.press("Tab");
+      assert.equal(await page.evaluate(() => document.activeElement.classList.contains("source-tag")), false);
+    }
+    assert.equal(await desktop.locator("#lead time").textContent(), await mobile.locator("#lead time").textContent());
+    const font = await desktop.locator("#lead h2").evaluate(node => parseFloat(getComputedStyle(node).fontSize));
+    assert.ok(font >= 28 && font <= 32);
+    const mobileImage = await mobile.locator("#cover img").evaluate(async img => {
+      await img.decode();
+      return { url: img.currentSrc, width: img.naturalWidth };
+    });
+    assert.ok(mobileImage.url.endsWith("/assets/cover-casares-mobile.webp"));
+    assert.equal(mobileImage.width, 768);
+    const sourcePanel = desktop.locator("#fuentes");
+    if (!await sourcePanel.evaluate(node => node.open)) await sourcePanel.locator("summary").click();
+    assert.ok(await sourcePanel.locator("li a").first().isVisible());
+    assert.match(await sourcePanel.locator(".source-date").first().textContent(), /Última en esta edición|Sin titulares/u);
+    await mobile.locator('.sections a[data-section="agenda"]').click();
+    assert.equal(await mobile.title(), "Agenda · Casares News");
+    const date = mobile.getByRole("textbox", { name: "Fecha (día/mes/año)", exact: true });
+    assert.equal(await date.getAttribute("placeholder"), "dd/mm/aaaa");
+    await date.fill("31/02/2026");
+    await date.press("Enter");
+    assert.equal(await date.getAttribute("aria-invalid"), "true");
+    assert.match(await mobile.locator("#agenda-count").textContent(), /fecha válida/u);
+    await date.fill("19/12/2026");
+    await date.press("Tab");
+    assert.equal(await date.inputValue(), "19/12/2026");
+    assert.equal(await date.getAttribute("aria-invalid"), "false");
+    assert.match(await mobile.locator("#events").textContent(), /Antonio Vivaldi/u);
+    await date.fill("");
+    await date.press("Enter");
+    assert.ok(await mobile.locator("#events article").count() > 1);
+    assert.equal(await mobile.evaluate(() => document.documentElement.lang), "es-AR");
+  } finally {
+    await Promise.all([desktop.close(), mobile.close()]);
+  }
+}
+
 async function verifyMobileFeatureEdges() {
   const settings = { viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true };
   const singleton = await browser.newPage(settings);
@@ -709,6 +821,34 @@ async function verifyMobileFeatureEdges() {
   assert.ok(await singleton.locator("#cover").isHidden());
   await singleton.getByRole("button", { name: "Limpiar filtros", exact: true }).click();
   assert.ok(await hero.isVisible());
+  const normalFont = await hero.evaluate(link => parseFloat(getComputedStyle(link).fontSize));
+  await singleton.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await hero.focus();
+  const enlarged = await hero.evaluate(link => {
+    const headline = link.closest("h3");
+    const cover = link.closest("#cover");
+    const range = document.createRange();
+    range.selectNodeContents(link);
+    const lines = [...range.getClientRects()];
+    const end = lines.at(-1);
+    const dock = document.querySelector(".sections").getBoundingClientRect().top;
+    const bounds = cover.getBoundingClientRect();
+    const withinCover = lines.every(rect =>
+      rect.top >= bounds.top && rect.bottom <= bounds.bottom && rect.left >= bounds.left && rect.right <= bounds.right);
+    window.scrollBy(0, end.bottom - dock + 12);
+    const finalLine = range.getClientRects()[lines.length - 1];
+    return {
+      withinCover,
+      visibleEnd: finalLine.top >= 0 && finalLine.bottom <= dock - 10,
+      fontSize: parseFloat(getComputedStyle(headline).fontSize),
+      horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
+      focused: document.activeElement === link,
+    };
+  });
+  assert.ok(enlarged.fontSize >= normalFont * 1.99, JSON.stringify(enlarged));
+  assert.ok(enlarged.withinCover && enlarged.visibleEnd && !enlarged.horizontalOverflow && enlarged.focused,
+    `The full long headline must remain reachable at 200% text size. ${JSON.stringify(enlarged)}`);
+  assert.equal(await hero.textContent(), longTitle);
   await singleton.close();
 
   const city = await browser.newPage(settings);
@@ -864,16 +1004,18 @@ async function verifyBrowser() {
   await retry.click();
   await desktop.locator(stories).first().waitFor();
   assert.equal(await desktop.locator(".wire-card").count(), 4);
-  assert.equal(await desktop.locator("#lead h2 a").getAttribute("href"), edition.articles[0].url);
-  const leadSource = edition.sources.find(source => source.id === edition.articles[0].source);
+  const homeLead = leadFor(edition.articles);
+  assert.equal(await desktop.locator("#lead h2 a").getAttribute("href"), homeLead.url);
+  const leadSource = edition.sources.find(source => source.id === homeLead.source);
   assert.equal(await desktop.locator("#lead .source-tag").textContent(), leadSource.name);
-  assert.equal(await desktop.locator("#lead .source-tag").getAttribute("href"), leadSource.url);
+  assert.equal(await desktop.locator("#lead .source-tag").evaluate(el => el.tagName), "SPAN");
+  assert.equal(await desktop.locator("#source-list a").filter({ hasText: leadSource.name }).getAttribute("href"), leadSource.url);
   assert.equal(await desktop.locator(".wire-grid").evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length), 4);
   assert.equal(await desktop.locator("header.container").evaluate(header => getComputedStyle(header).position), "sticky");
   assert.ok(await desktop.locator("#hero-frame > #cover").isVisible());
   assert.equal(await desktop.locator("#clear-filters").isVisible(), false);
   assert.equal(await desktop.locator("#result-count").textContent(), "");
-  assert.equal(await desktop.locator("#source-list li span").count(), 0);
+  assert.ok(await desktop.locator("#source-list li time").count() > 0);
 
   const search = desktop.getByRole("searchbox", { name: "Buscar titulares", exact: true });
   const more = desktop.getByRole("button", { name: "Mostrar más noticias", exact: true });
@@ -962,18 +1104,21 @@ async function verifyBrowser() {
   assert.deepEqual(await links(), before);
   assert.ok(await viewEdition.isVisible(), "a stale copy hid the pending edition");
   await viewEdition.click();
-  assert.equal(await desktop.locator("#lead h2 a").getAttribute("href"), newest.url);
+  assert.equal(await desktop.locator("#lead h2 a").getAttribute("href"), leadFor([newest, ...edition.articles]).url);
+  assert.ok((await editionCoverage(desktop)).some(item => item.href === newest.url));
   assert.equal(await storyLinks.count(), edition.articles.length);
   assert.deepEqual(errors, []);
 
   const primary = desktop.getByRole("navigation", { name: "Principal", exact: true });
   await primary.getByRole("link", { name: "Ciudad", exact: true }).click();
   assert.equal(await desktop.locator("#news-heading").textContent(), "Ciudad");
+  assert.equal(await desktop.title(), "Ciudad · Casares News");
   await primary.getByRole("link", { name: "Cultura", exact: true }).click();
   assert.ok((await desktop.locator(`${stories} .label`).allTextContents()).every(label => label === "Cultura"));
   await primary.getByRole("link", { name: "Deportes", exact: true }).click();
   assert.ok(await storyLinks.count() > 2);
   await primary.getByRole("link", { name: "Agenda", exact: true }).click();
+  assert.equal(await desktop.title(), "Agenda · Casares News");
   const period = desktop.locator("#agenda-period");
   await period.selectOption("past");
   await period.selectOption("upcoming");
@@ -1019,6 +1164,7 @@ async function verifyBrowser() {
   await verifyThemeWithoutNews();
   await verifyDesktopBootstrap();
   await verifyMobileReading();
+  await verifyEditorialPresentation();
   await verifyMobileFeatureEdges();
 
   const empty = await browser.newPage();
@@ -1052,33 +1198,63 @@ async function readPublicEdition() {
   assert.ok(expected, "the packaged edition contains no headlines");
   if (!smokeOnly) assert.ok(acquired, "the acquisition fixture contains only fallback articles");
 
+  let sealedFiles;
+  if (expectedManifest) {
+    const bytes = await readFile(resolve(liveRoot, "release-manifest.json"));
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), expectedManifest, "Unexpected manifest bytes");
+    const manifest = JSON.parse(bytes);
+    assert.equal(manifest.commit, live.deployment?.commit ?? null);
+    assert.equal(manifest.editionDigest, live.deployment?.digest ?? null);
+    sealedFiles = new Map(Object.entries(manifest.files));
+  }
+  const mobileCover = "assets/cover-casares-mobile.webp";
+  const hasMobileCover = sealedFiles ? sealedFiles.has(mobileCover) : await stat(resolve(liveRoot, mobileCover)).then(
+    entry => entry.isFile(), error => { if (error.code === "ENOENT") return false; throw error; },
+  );
+  const desktopCover = "assets/cover-casares.webp";
   const mobileFiles = ["index.html", "news.json", "assets/app.mjs", "assets/model.mjs",
-    "assets/style.css", "assets/theme.js", "assets/cover-casares.webp", "assets/favicon.ico"];
+    "assets/style.css", "assets/theme.js", hasMobileCover ? mobileCover : desktopCover, "assets/favicon.ico"];
   const bytes = (await Promise.all(mobileFiles.map(async name => (await stat(resolve(liveRoot, name))).size)))
     .reduce((total, size) => total + size, 0);
   assert.ok(bytes <= 300 * 1024, `Packaged edition exceeds the 300 KiB mobile baseline: ${bytes} bytes`);
   console.log(`Packaged input accepted: ${live.articles.length} headlines, ${bytes} mobile bytes.`);
-  return { live, expected };
+  return { live, expected, sealedFiles, desktopCover, mobileCover: hasMobileCover ? mobileCover : desktopCover };
 }
 
 async function verifyPublicEdition() {
-  const { live, expected } = packaged;
+  const { live, expected, sealedFiles, desktopCover, mobileCover } = packaged;
+  const resourceName = resource => new URL(resource).pathname.slice(new URL(publicSite).pathname.length) || "index.html";
   for (const options of [
     { viewport: { width: 1365, height: 768 } },
     { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
   ]) {
-    const page = await browser.newPage(options);
+    const page = await browser.newPage({ ...options, serviceWorkers: "block" });
     const problems = [];
     const requested = new Set();
+    const checked = new Set();
+    const checks = [];
     page.on("pageerror", error => problems.push(error.message));
     page.on("requestfailed", request => problems.push(request.url()));
     page.on("response", response => {
-      if (!response.ok()) problems.push(`${response.status()} ${response.url()}`);
+      if (!response.ok()) {
+        problems.push(`${response.status()} ${response.url()}`);
+      } else if (sealedFiles) {
+        const name = resourceName(response.url());
+        checks.push(response.body().then(body => {
+          if (createHash("sha256").update(body).digest("hex") !== sealedFiles.get(name)) {
+            problems.push(`Browser received different bytes from the sealed package for ${name}`);
+          } else {
+            checked.add(name);
+          }
+        }, error => problems.push(`${name}: ${error.message}`)));
+      }
     });
     await page.route("**/*", route => {
       const resource = route.request().url();
-      if (!resource.startsWith(publicSite)) return route.abort();
-      requested.add(resource.slice(publicSite.length));
+      const name = resourceName(resource);
+      if (route.request().method() !== "GET" || !resource.startsWith(publicSite) ||
+          (sealedFiles && !sealedFiles.has(name))) return route.abort();
+      requested.add(name);
       return route.continue();
     });
     try {
@@ -1087,10 +1263,15 @@ async function verifyPublicEdition() {
       const fallback = !(live.deployment?.hasLive ?? live.sources.some(source => source.lastSuccess));
       assert.equal((await page.locator("#edition-status").textContent()).includes("respaldo"), fallback);
       if (await page.locator("#cover").isVisible()) {
-        await page.locator("#cover img").evaluate(img => img.decode());
-        assert.ok(requested.has("assets/cover-casares.webp"));
+        const cover = page.locator("#cover img");
+        await cover.evaluate(img => img.decode());
+        const coverName = options.isMobile ? mobileCover : desktopCover;
+        assert.equal(resourceName(await cover.evaluate(img => img.currentSrc)), coverName);
+        assert.ok(requested.has(coverName));
+        if (mobileCover !== desktopCover) assert.ok(!requested.has(options.isMobile ? desktopCover : mobileCover));
       }
-      await page.getByRole("searchbox", { name: "Buscar titulares", exact: true }).fill(expected.title.trim().slice(0, 120));
+      const search = page.getByRole("searchbox", { name: "Buscar titulares", exact: true });
+      await search.fill(expected.title.trim().slice(0, 120));
       const link = page.locator(`${stories} h3 a[href=${JSON.stringify(expected.url)}]`);
       await link.waitFor();
       assert.equal(await link.textContent(), expected.title);
@@ -1101,12 +1282,24 @@ async function verifyPublicEdition() {
       for (const name of ["assets/desktop.mjs", "assets/desktop.css"]) {
         assert.equal(requested.has(name), !options.isMobile, name);
       }
+      await search.press("Enter");
+      await page.locator('.sections [data-section="agenda"]').click();
+      await page.locator("#agenda").waitFor({ state: "visible" });
+      assert.ok(await page.locator("#noticias").isHidden());
+      await Promise.all(checks);
+      if (sealedFiles) {
+        for (const name of ["index.html", "news.json", "assets/app.mjs", "assets/model.mjs", "assets/style.css", "assets/theme.js"]) {
+          assert.ok(checked.has(name), `Browser did not verify the sealed bytes of ${name}`);
+        }
+        console.log(`${options.isMobile ? "mobile" : "desktop"}: ${checked.size} resources matched the sealed manifest in Chromium.`);
+      }
       assert.deepEqual(problems, []);
     } finally {
       await page.close();
     }
   }
   console.log(`Packaged edition presented ${live.articles.length} headlines under /casares-news-revival/.`);
+  if (publishedUrl) console.log(`Verified the published edition by direct HTTP(S): ${publishedUrl}`);
 }
 
 try {
