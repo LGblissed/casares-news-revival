@@ -21,12 +21,13 @@ function graph(articles, sources) {
   const publishers = new Map();
   const records = articles.flatMap(article => {
     const source = sources.get(article.source);
-    publishers.set(source.url, {
-      id: source.url,
+    const publisherUrl = source.publisherUrl ?? source.url;
+    publishers.set(publisherUrl, {
+      id: publisherUrl,
       fields: [
         ["rdf:type", iri(article.kind === "notice" ? "schema:GovernmentOrganization" : "schema:NewsMediaOrganization")],
         ["schema:name", literal(source.name)],
-        ["schema:url", iri(source.url)],
+        ["schema:url", iri(publisherUrl)],
       ],
     });
     return [
@@ -37,7 +38,7 @@ function graph(articles, sources) {
           ["schema:headline", literal(article.title)],
           ["schema:url", iri(article.url)],
           ["schema:datePublished", literal(article.published, article.published.length === 10 ? "xsd:date" : "xsd:dateTime")],
-          ["schema:publisher", iri(source.url)],
+          ["schema:publisher", iri(publisherUrl)],
         ],
       },
       {

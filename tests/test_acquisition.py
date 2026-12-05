@@ -3,11 +3,12 @@
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from html import escape
+import json
 from pathlib import Path
 from unittest import TestCase
 from urllib.parse import urlsplit
 
-from edition import (SourceError, authorized_sources, local_day, parse_feed, public_edition,
+from edition import (SourceError, authorized_sources, collect, local_day, parse_feed, public_edition,
                      read_json, refresh_source, seed_state)
 from scripts.audit_acquisition import compare
 from scripts.production import prepare, validate_snapshot
@@ -68,6 +69,148 @@ class AcquisitionTests(TestCase):
         self.assertEqual(result["sectionDetailRequests"], 0)
         with self.assertRaisesRegex(SourceError, "no recognizable article cards"):
             refresh_source(ruta, {"articles": []}, NOW, request_for(b"<title>Access denied</title>"))
+
+    def test_ruta5_budgeted_details_resume_from_checkpoint_on_304(self):
+        ruta = next(source for source in SOURCES if source["id"] == "ruta5")
+        urls = [f"https://noticiasruta5.com/nota/{index}/nota-local/" for index in range(100, 113)]
+        listing = "".join(
+            f'<article><a href="{url}"><h2>Biblioteca local {index}</h2></a></article>'
+            for index, url in enumerate(urls)
+        ).encode()
+        calls = []
+        events = []
+        rules = b""
+
+        def request(url, **kwargs):
+            calls.append(url)
+            if url.endswith("/robots.txt"):
+                return 200, {}, rules
+            if url == ruta["feed"]:
+                if kwargs["headers"].get("If-None-Match") == '"listing"':
+                    return 304, {}, b""
+                return 200, {"ETag": '"listing"'}, listing
+            self.assertIn(url, urls)
+            return 200, {}, b"<h4>Carlos Casares | 4 dic 2026</h4><h1>Biblioteca local</h1>"
+
+        def observed(kind, **entry):
+            events.append((kind, entry))
+
+        def tick(state, minutes, source=ruta):
+            return collect([source], state, NOW + timedelta(minutes=minutes),
+                           request, scheduled=True, observe=observed)
+
+        state = tick(seed_state([ruta], {"articles": []}), 0)
+        self.assertEqual(calls[2:], urls[:12])
+        self.assertEqual(len(state["ruta5"]["articles"]), 12)
+        restarted = json.loads(json.dumps(state))
+        calls.clear()
+        self.assertEqual(tick(restarted, 5), restarted)
+        self.assertFalse(calls)
+        self.assertEqual(events[-1][0], "source-deferred")
+        state = tick(restarted, 30)
+        self.assertEqual(calls, [ruta["feed"], urls[-1]])
+        self.assertEqual({item["url"] for item in state["ruta5"]["articles"]}, set(urls))
+        self.assertEqual(state["ruta5"]["failures"], 0)
+        calls.clear()
+        self.assertEqual(tick(state, 60)["ruta5"]["status"], "unchanged")
+        self.assertEqual(calls, [ruta["feed"]])
+        rules = b"User-agent: *\nDisallow: /nota/112/\n"
+        calls.clear()
+        denied = tick(restarted, 30, {**ruta, "robotsMinutes": 30})
+        self.assertEqual(calls, ["https://noticiasruta5.com/robots.txt", ruta["feed"]])
+        self.assertEqual(denied["ruta5"]["articles"], restarted["ruta5"]["articles"])
+
+    def test_ruta5_saves_pending_details_when_first_detail_is_rate_limited(self):
+        ruta = next(source for source in SOURCES if source["id"] == "ruta5")
+        urls = [f"https://noticiasruta5.com/nota/{index}/actividad/" for index in range(100, 103)]
+        retry_after = NOW + timedelta(hours=2)
+        limited = True
+        events = []
+        calls = []
+
+        def request(url, **kwargs):
+            calls.append(url)
+            if url.endswith("/robots.txt"):
+                return 404, {}, b""
+            if url == ruta["feed"]:
+                visible = urls[:2] if limited else urls[2:]
+                cards = "".join(f'<a href="{url}"><h2>Actividad</h2></a>' for url in visible)
+                return 200, {"ETag": '"listing"'}, cards.encode()
+            if limited:
+                raise SourceError("HTTP 429", retry_after=retry_after.isoformat())
+            self.assertIn(url, urls)
+            return 200, {}, b"<h4>Carlos Casares | 4 dic 2026</h4><h1>Actividad nueva</h1>"
+
+        def observe(kind, **event):
+            events.append((kind, event))
+
+        pending = collect([ruta], seed_state([ruta], {"articles": []}), NOW,
+                          request, scheduled=True, observe=observe)
+        self.assertEqual(calls[2:], [urls[0]])
+        self.assertEqual(pending["ruta5"]["status"], "unavailable")
+        self.assertIsNone(pending["ruta5"]["lastSuccess"])
+        self.assertEqual(events[-1][1]["pendingSectionDetails"], 2)
+        restored = json.loads(json.dumps(pending))
+        calls.clear()
+        self.assertEqual(collect([ruta], restored, retry_after - timedelta(seconds=1),
+                                 request, scheduled=True, observe=observe), restored)
+        self.assertFalse(calls)
+        self.assertEqual(events[-1][1]["reason"], "retry-after")
+
+        limited = False
+        recovered = collect([ruta], restored, retry_after, request, scheduled=True, observe=observe)
+        self.assertEqual(calls[0], ruta["feed"])
+        self.assertEqual(set(calls[1:]), set(urls))
+        self.assertEqual({item["url"] for item in recovered["ruta5"]["articles"]}, set(urls))
+        self.assertEqual(recovered["ruta5"]["failures"], 0)
+
+    def test_ruta5_records_a_bounded_listing(self):
+        ruta = next(source for source in SOURCES if source["id"] == "ruta5")
+        urls = [f"https://noticiasruta5.com/nota/{index}/actividad/" for index in range(1, 252)]
+        discovered = set()
+        calls = []
+
+        def request(url, **kwargs):
+            if url.endswith("/robots.txt"):
+                return 404, {}, b""
+            if url == ruta["feed"]:
+                return 200, {}, "".join(f'<a href="{item}">Actividad</a>' for item in urls).encode()
+            calls.append(url)
+            return 200, {}, b"<h4>Carlos Casares | 4 dic 2026</h4><h1>Actividad nueva</h1>"
+
+        result = refresh_source(ruta, {"articles": []}, NOW, request, seen=discovered)
+        self.assertEqual(discovered, set(urls[:250]))
+        self.assertEqual(calls, urls[:12])
+        self.assertTrue(result["sectionListingAtLimit"])
+        self.assertEqual(len(result["sectionPending"]), 238)
+
+    def test_ruta5_corrects_known_detail_when_listed_headline_changes(self):
+        ruta = next(source for source in SOURCES if source["id"] == "ruta5")
+        url = "https://noticiasruta5.com/nota/8173/programa/"
+        headline = "Programa local"
+        detail = "Programa de la biblioteca"
+        calls = []
+
+        def request(address, **kwargs):
+            if address.endswith("/robots.txt"):
+                return 404, {}, b""
+            if address == ruta["feed"]:
+                return 200, {}, f'<article><a href="{url}"><h2>{headline}</h2></a></article>'.encode()
+            self.assertEqual(address, url)
+            calls.append(address)
+            return 200, {}, f"<h4>Carlos Casares | 4 dic 2026</h4><h1>{detail}</h1>".encode()
+
+        before = refresh_source(ruta, {"articles": []}, NOW, request)
+        self.assertEqual([item["url"] for item in before["articles"]], [url])
+        headline, detail = "Programa local actualizado", "Programa corregido de la biblioteca"
+        after = refresh_source(ruta, before, NOW + timedelta(minutes=30), request)
+        self.assertEqual(after["articles"][0]["title"], detail)
+        self.assertEqual(after["articles"][0]["id"], before["articles"][0]["id"])
+        self.assertEqual(after["firstSeen"][url], before["firstSeen"][url])
+        self.assertEqual(calls, [url, url])
+        stable = refresh_source(ruta, after, NOW + timedelta(minutes=60), request)
+        self.assertEqual(stable["status"], "unchanged")
+        self.assertEqual(calls, [url, url])
 
     def test_sample_replays_through_full_production_cycle(self):
         seed = read_json(ROOT / "data/seed.json")

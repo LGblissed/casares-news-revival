@@ -93,6 +93,7 @@
     "id": "ruta5",
     "name": "Noticias Ruta5",
     "url": "https://noticiasruta5.com/seccion/carlos-casares/",
+    "publisherUrl": "https://noticiasruta5.com/",
     "trailingSlash": true,
     "acceptance": "ACTIVE",
     "feed": "https://noticiasruta5.com/seccion/carlos-casares/",

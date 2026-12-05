@@ -43,8 +43,11 @@ export function pageArticles(articles, shown) {
 }
 
 export function readingKey(edition) {
-  const publishers = edition.sources.map(({ id, name, url }) => [id, name, url]);
-  return JSON.stringify([edition.articles, edition.events ?? [], publishers]);
+  const publishers = edition.sources.map(({ id, name, url, publisherUrl }) => [id, name, url, publisherUrl ?? url]);
+  // Publication verification is housekeeping. The reader displays the activity, not its check date.
+  const events = (edition.events ?? []).map(({ verified, ...event }) => event)
+    .sort((a, b) => a.url.localeCompare(b.url));
+  return JSON.stringify([edition.articles, events, publishers]);
 }
 
 export function link(value) {
@@ -62,9 +65,12 @@ export function verifyEdition(data) {
       (data.lastAttempt !== null && !Number.isFinite(publicationTime(data.lastAttempt)))) throw new TypeError("Invalid edition");
   const sources = new Map();
   for (const source of data.sources) {
-    link(source.url);
+    const url = link(source.url);
+    if (source.publisherUrl !== undefined && link(source.publisherUrl).origin !== url.origin) {
+      throw new TypeError("Invalid publisher origin");
+    }
     if (typeof source.id !== "string" || typeof source.name !== "string" || sources.has(source.id) ||
-        (source.status !== undefined && !["ok", "unchanged", "seed", "unavailable", "invalid", "blocked"].includes(source.status)) ||
+        (source.status !== undefined && !["ok", "unchanged", "partial", "seed", "unavailable", "invalid", "blocked"].includes(source.status)) ||
         (source.lastSuccess != null && !Number.isFinite(publicationTime(source.lastSuccess)))) {
       throw new TypeError("Invalid source");
     }
@@ -125,5 +131,6 @@ export function agendaEvents(events, today, filters) {
       : filters.past ? past : !past && !interrupted;
     if (!include || (filters.category && filters.category !== event.category)) return false;
     return !filters.date || (event.day <= filters.date && event.until >= filters.date);
-  }).sort((a, b) => (filters.past ? -1 : 1) * (publicationTime(a.start) - publicationTime(b.start)));
+  }).sort((a, b) => (filters.past ? -1 : 1) * (publicationTime(a.start) - publicationTime(b.start)) ||
+    a.url.localeCompare(b.url));
 }

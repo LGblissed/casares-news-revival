@@ -47,7 +47,7 @@ function Read-JsonFile([string]$path) {
 }
 
 function Test-ReleaseArchive([string]$archivePath) {
-    $rootFiles = '^(?:\.gitignore|CHANGELOG\.md|LICENSE|README\.md|SECURITY\.md|edition\.py|package\.json)$'
+    $rootFiles = '^(?:\.gitignore|\.source-files\.json|CHANGELOG\.md|LICENSE|README\.md|SECURITY\.md|edition\.py|package\.json)$'
     $sections = '^(?:\.github/workflows/|data/|docs/|scripts/|site/|tests/)'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)

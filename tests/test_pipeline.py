@@ -33,11 +33,17 @@ class PipelineTest(TestCase):
         shutil.copytree(edition.ROOT / "site", settings / "site")
         sources = [
             {"id": key, "name": key, "url": f"https://{host}/", "feed": f"https://{host}/feed/",
-             "trailingSlash": True}
+             "trailingSlash": True, "acceptance": "ACTIVE", "reuseEvidence": "fixture"}
             for key, host in [("one", "example.test"), ("two", "second.test")]
         ]
+        sources.append({"id": "link", "name": "Enlace", "url": "https://link.test/",
+                        "feed": "https://link.test/feed/", "acceptance": "LINK_ONLY"})
         edition.write_json(settings / "data" / "sources.json", sources)
-        edition.write_json(settings / "data" / "seed.json", {"articles": [], "date": "2026-12-03"})
+        edition.write_json(settings / "data" / "seed.json", {
+            "date": "2026-12-03",
+            "articles": [{"source": "link", "title": "Referencia editorial", "url": "https://link.test/publicada",
+                          "published": "2026-12-01", "category": "Cultura"}],
+        })
         bodies = {
             "example.test": (FIXTURES / "feed.xml").read_bytes(),
             "second.test": (FIXTURES / "atom.xml").read_bytes(),
@@ -83,6 +89,7 @@ class PipelineTest(TestCase):
 
         def request(url, **kwargs):
             parsed = urlsplit(url)
+            self.assertIn(parsed.hostname, bodies)
             return edition.fetch(f"{endpoint}/{parsed.hostname}{parsed.path}", **kwargs)
 
         original_collect = edition.collect
@@ -106,7 +113,9 @@ class PipelineTest(TestCase):
                 return json.load(response)
 
         first = read_edition()
-        self.assertEqual([item["title"] for item in first["articles"]], ["Árboles & cultura", "Biblioteca abierta"])
+        self.assertEqual([item["title"] for item in first["articles"]],
+                         ["Árboles & cultura", "Biblioteca abierta", "Referencia editorial"])
+        self.assertEqual(first["articles"][-1]["url"], first["articles"][-1]["via"])
         self.assertEqual(first["articles"][0]["published"], "2026-12-03T02:45:00Z")
         with urlopen(f"{public}/index.html", timeout=3) as response:
             self.assertIn(b"assets/app.mjs", response.read())
@@ -114,11 +123,11 @@ class PipelineTest(TestCase):
         self.assertEqual(refresh(), 0)
         partial_edition = read_edition()
         self.assertEqual(partial_edition["articles"], first["articles"])
-        self.assertEqual([source["status"] for source in partial_edition["sources"]], ["unchanged", "blocked"])
+        self.assertEqual([source["status"] for source in partial_edition["sources"]], ["unchanged", "blocked", "seed"])
         self.assertIn(("example.test", '"fixture-v1"'), conditionals)
         statuses["example.test"] = 410
         self.assertEqual(refresh(), 1)
         self.assertEqual(read_edition()["articles"], first["articles"])
         statuses["second.test"] = 200
         self.assertEqual(refresh(), 0)
-        self.assertEqual([source["status"] for source in read_edition()["sources"]], ["blocked", "unchanged"])
+        self.assertEqual([source["status"] for source in read_edition()["sources"]], ["blocked", "unchanged", "seed"])

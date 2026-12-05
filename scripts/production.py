@@ -19,14 +19,19 @@ sys.path.insert(0, str(ROOT))
 from edition import (HEALTHY, KEEP, UTC, SourceError, authorized_sources, canonical_url, collect, current_article,
                      event_record, fetch, ordered, public_edition, read_json, seed_state, write_json)
 from scripts.observation_log import emit_observation
+from scripts.release_integrity import MAX_FILE_BYTES, verify_local, verify_manifest
 
 
 STATE_REF = "refs/heads/casares-state"
 PUBLIC_URL = "https://lgblissed.github.io/casares-news-revival/"
 
 
+def public_source(source):
+    return {key: source[key] for key in ("id", "name", "url", "publisherUrl") if key in source}
+
+
 def public_hash(snapshot):
-    sources = [{key: source[key] for key in ("id", "name", "url")} for source in snapshot["sources"]]
+    sources = [public_source(source) for source in snapshot["sources"]]
     events = [{key: value for key, value in event.items() if key != "verified"}
               for event in sorted(snapshot.get("events", []), key=lambda event: event["url"])]
     public = [snapshot["seedDate"], sources, snapshot["articles"], events, snapshot.get("reportUrl")]
@@ -94,6 +99,7 @@ def save_checkpoint(parent, state):
                  "user.email=41898282+github-actions[bot]@users.noreply.github.com",
                  "commit-tree", tree, *parents, "-m", "Checkpoint Casares News")
     git("-c", "push.followTags=false", "push", "origin", f"{commit}:{STATE_REF}")
+    return commit
 
 
 def restore_collectors(sources, active, seed, saved, baseline):
@@ -147,11 +153,18 @@ def build_candidate(sources, active, seed, agenda, states, now):
         articles = {item["url"]: item for item in curated[key]["articles"]
                     if item["url"] not in rejected and
                     (source.get("kind") != "notice" or current_article(item, source, now))}
-        articles.update({item["url"]: item for item in states[key]["articles"]
-                         if item["via"] != item["url"] and current_article(item, source, now)})
+        for item in states[key]["articles"]:
+            url = item["url"]
+            if url in rejected or item["via"] == url or not current_article(item, source, now):
+                continue
+            previous = articles.get(url)
+            if previous and item["category"] == "General" and previous["category"] != "General":
+                # Retain an explicit curated topic when collection only supplies the fallback.
+                item = {**item, "category": previous["category"]}
+            articles[url] = item
         curated[key] = {**states[key], "articles": list(articles.values())}
     candidate = public_edition(sources, curated, seed["date"], None)
-    candidate["sources"] = [{key: source[key] for key in ("id", "name", "url")} for source in candidate["sources"]]
+    candidate["sources"] = [public_source(source) for source in candidate["sources"]]
     events = {item["url"]: item for item in map(event_record, agenda)}
     events.update({item["url"]: item for item in candidate["events"]})
     candidate["events"] = list(events.values())
@@ -185,10 +198,10 @@ def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request
     previous = saved.get("edition")
     baseline = current or previous
     states = restore_collectors(sources, active, seed, saved.get("collectors", {}), baseline)
-    attempted = False
+    polled = {}
     if live:
         updated = collect(active, states, now, request, scheduled=True, clock=clock, wait=wait, observe=observe)
-        attempted = any(state is not states[key] for key, state in updated.items())
+        polled = {key: state["status"] for key, state in updated.items() if state is not states[key]}
         states.update(updated)
     publishable = build_candidate(sources, active, seed, agenda, states, now)
     digest = public_hash(publishable)
@@ -201,35 +214,62 @@ def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request
     incidents, lines = health(active, states, portal_failures, now)
     degraded = sorted(source["id"] for source in active if source["id"] in incidents
                       or states[source["id"]]["status"] not in {"ok", "unchanged", "seed"})
-    general_failure = attempted and not any(states[source["id"]]["status"] in HEALTHY for source in active)
-    changed = not current or current.get("deployment", {}).get("commit") != commit or public_hash(current) != digest
+    general_failure = bool(polled) and not any(states[source["id"]]["status"] in HEALTHY for source in active)
+    public = (current or {}).get("deployment") or {}
+    changed = (not current or public.get("commit") != commit or public_hash(current) != digest
+               or public.get("hasLive") != has_live)
     acquired = has_live or any(states[source["id"]]["status"] in HEALTHY for source in active)
     # If the delivered baseline cannot be validated, only repair from a durable
     # copy after two failed probes. An empty runner may never replace the site.
     should_publish = changed and (current is not None or (previous is not None and portal_failures >= 2))
     if general_failure or (live and active and not acquired):
         should_publish = False
-    # A prepared artifact can fail to deploy. Store the last verified edition, not the staged candidate.
-    retained = current or previous
+    # Preserve the durable baseline when the observed snapshot belongs to a
+    # pending release whose resources have not yet been checked.
+    confirmed = saved.get("confirmedRelease") or saved.get("lastVerifiedPublication") or {}
+    sealed = "pendingRelease" in saved or "confirmedRelease" in saved
+    same_confirmed = all(public.get(key) and public[key] == confirmed.get(key) for key in ("commit", "digest"))
+    retained = previous if sealed else current or previous
     state = {
         "version": 1, "collectors": {source["id"]: states[source["id"]] for source in active},
         "edition": retained, "portalFailures": portal_failures, "incidents": sorted(incidents),
     }
-    public = current.get("deployment", {}) if current else {}
+    for key in ("pendingRelease", "confirmedRelease"):
+        if key in saved:
+            state[key] = saved[key]
     last_published = {key: public[key] for key in ("commit", "digest", "publishedAt") if key in public}
-    if last_published or saved.get("lastVerifiedPublication"):
-        state["lastVerifiedPublication"] = last_published or saved["lastVerifiedPublication"]
-    already_published = public.get("commit") == commit and public.get("digest") == digest
+    if saved.get("lastVerifiedPublication"):
+        state["lastVerifiedPublication"] = saved["lastVerifiedPublication"]
+    elif last_published and not sealed:
+        # Adopt the independent snapshot baseline for installations predating manifests.
+        state["lastVerifiedPublication"] = last_published
+    already_published = bool(current) and not changed
+    if not live:
+        collection_outcome = "not-requested"
+    elif not polled:
+        collection_outcome = "deferred"
+    elif all(status in {"ok", "unchanged"} for status in polled.values()):
+        collection_outcome = "valid"
+    elif any(status in HEALTHY for status in polled.values()):
+        collection_outcome = "partial"
+    else:
+        collection_outcome = "failed"
     outcome = {
         "commit": commit, "digest": digest,
         "publication": "required" if should_publish else "verified" if already_published else "unverified",
         "acquisition": "failed" if general_failure else "degraded" if degraded else "healthy",
         "degradedSources": degraded,
+        "polledSources": polled,
+        "deferredSources": sorted(source["id"] for source in active if live and source["id"] not in polled),
+        "collectionRequested": live,
+        "collectionOutcome": collection_outcome,
+        "artifactVerification": ("previously-confirmed" if same_confirmed and "confirmedRelease" in saved else
+                                 "pending" if "pendingRelease" in saved else "not-checked"),
     }
     new_incidents = incidents - set(saved.get("incidents", []))
     lines += ["", f"Commit: `{commit}`. Public hash: `{digest}`. Publish required: {should_publish}."]
     if last_published:
-        lines.append("Last verified Pages edition: " + json.dumps(last_published, separators=(",", ":")))
+        lines.append("Last observed Pages JSON: " + json.dumps(last_published, separators=(",", ":")))
     lines.append("Casares outcome: " + json.dumps(outcome, separators=(",", ":")))
     if new_incidents:
         lines.append("New persistent incidents: " + ", ".join(sorted(new_incidents)) + ".")
@@ -258,52 +298,132 @@ def observe_public(observe, snapshot, at, *, index=False):
                     ids=[item["id"] for item in snapshot["articles"][start:start + KEEP]])
 
 
-def verify_public(commit, digest, *, observe=None):
-    for _ in range(12):
+def expect_edition(snapshot, commit, digest):
+    validate_snapshot(snapshot)
+    identity = snapshot.get("deployment") or {}
+    if identity.get("commit") != commit or identity.get("digest") != digest:
+        raise ValueError("public SHA or digest does not match the expected edition")
+    return snapshot
+
+
+def verify_public_bundle(commit, digest, manifest_sha256):
+    def read(name):
+        url = PUBLIC_URL if name == "index.html" else PUBLIC_URL + name
+        status, _, content = fetch(url, {"Cache-Control": "no-cache"}, limit=MAX_FILE_BYTES)
+        if status != 200:
+            raise SourceError(f"Public release resource returned HTTP {status}: {name}")
+        return content
+
+    snapshot = json.loads(verify_manifest(read, manifest_sha256, commit, digest))
+    return expect_edition(snapshot, commit, digest)
+
+
+def verify_public(commit, digest, *, manifest_sha256=None, observe=None):
+    attempts = 6 if manifest_sha256 else 12
+    last_error = None
+    for attempt in range(attempts):
         try:
+            if manifest_sha256:
+                snapshot = verify_public_bundle(commit, digest, manifest_sha256)
+                print(f"Verified exact Pages release {manifest_sha256} for {commit}, edition {digest}.")
+                if observe:
+                    at = datetime.now(UTC).isoformat()
+                    observe("release-observed", at=at, publicCommit=commit, digest=digest,
+                            manifestSha256=manifest_sha256)
+                    observe_public(observe, snapshot, at, index=True)
+                return
             snapshot = fetch_public()
             identity = snapshot.get("deployment", {})
             status, _, body = fetch(PUBLIC_URL, {"Cache-Control": "no-cache"}, limit=128_000)
             if (identity.get("commit") == commit and identity.get("digest") == digest
                     and status == 200 and b"<title>Casares News" in body):
-                print(f"Verified Pages commit {commit}, edition {digest}.")
+                print(f"Verified Pages snapshot {commit}, edition {digest}. Release bytes were not checked.")
                 if observe:
                     observe_public(observe, snapshot, datetime.now(UTC).isoformat(), index=True)
                 return
-        except (SourceError, ValueError, subprocess.CalledProcessError, AttributeError, KeyError):
-            pass
-        time.sleep(5)
-    raise RuntimeError("Pages has not confirmed the expected site and validated edition")
+        except (SourceError, ValueError, subprocess.CalledProcessError, AttributeError, KeyError, TypeError) as error:
+            last_error = error
+        if attempt + 1 < attempts:
+            time.sleep(5)
+    raise RuntimeError("Pages has not confirmed the expected site and validated edition") from last_error
 
 
 def verify_snapshot(path, commit, digest):
-    snapshot = read_json(path)
-    validate_snapshot(snapshot)
-    identity = snapshot.get("deployment", {})
-    if identity.get("commit") != commit or identity.get("digest") != digest:
-        raise ValueError("public SHA or digest does not match the expected edition")
-    print(f"Verified Pages commit {commit}, edition {digest}.")
+    expect_edition(read_json(path), commit, digest)
+    print(f"Verified Pages snapshot {commit}, edition {digest}. Release bytes were not checked.")
+
+
+def register_release(root, expected_parent, commit, digest, manifest_sha256):
+    expect_edition(json.loads(verify_local(root, manifest_sha256, commit, digest)), commit, digest)
+    parent, saved = load_checkpoint()
+    if not parent or parent != expected_parent:
+        raise ValueError("Checkpoint moved since collection. Prepare a new candidate.")
+    receipt = {
+        "commit": commit, "digest": digest, "manifestSha256": manifest_sha256, "checkpoint": parent,
+        "run": os.environ.get("GITHUB_RUN_ID"), "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+    }
+    return save_checkpoint(parent, {**saved, "pendingRelease": receipt})
+
+
+def reconcile_release(saved, current, observe):
+    pending = saved.get("pendingRelease")
+    identity = (current or {}).get("deployment") or {}
+    if not isinstance(pending, dict) or any(identity.get(key) != pending.get(key) for key in ("commit", "digest")):
+        return saved, current
+    try:
+        current = verify_public_bundle(pending["commit"], pending["digest"], pending["manifestSha256"])
+    except (SourceError, ValueError, subprocess.CalledProcessError, AttributeError, KeyError, TypeError) as error:
+        observe("release-probe-failed", at=datetime.now(UTC).isoformat(), error=type(error).__name__)
+        return saved, current
+    confirmed_at = datetime.now(UTC).isoformat()
+    identity = current["deployment"]
+    state = {key: value for key, value in saved.items() if key != "pendingRelease"}
+    state["edition"] = current
+    state["confirmedRelease"] = {**pending, "confirmedAt": confirmed_at}
+    state["lastVerifiedPublication"] = {key: identity[key] for key in ("commit", "digest", "publishedAt")
+                                        if key in identity}
+    observe("release-observed", at=confirmed_at, publicCommit=identity["commit"], digest=identity["digest"],
+            manifestSha256=pending["manifestSha256"])
+    return state, current
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["code", "live", "verify"])
+    parser.add_argument("mode", choices=["code", "live", "verify", "register-release"])
     parser.add_argument("--commit", required=True)
     parser.add_argument("--digest")
     parser.add_argument("--snapshot", type=Path, help="Verify a previously downloaded public snapshot")
+    parser.add_argument("--manifest-sha256", help="Trusted SHA-256 of the staged release manifest")
+    parser.add_argument("--artifact", type=Path, help="Verify the existing staged public directory")
+    parser.add_argument("--checkpoint", help="Parent written or observed by the collection step")
     args = parser.parse_args()
     observe = partial(emit_observation, commit=args.commit, run=os.environ.get("GITHUB_RUN_ID"),
-                      attempt=os.environ.get("GITHUB_RUN_ATTEMPT"), trigger=os.environ.get("GITHUB_EVENT_NAME"))
-    if args.mode == "verify":
+                      attempt=os.environ.get("GITHUB_RUN_ATTEMPT"), trigger=os.environ.get("GITHUB_EVENT_NAME"),
+                      workflowSha=os.environ.get("GITHUB_WORKFLOW_SHA"), eventHeadSha=os.environ.get("EVENT_HEAD_SHA"),
+                      ciRun=os.environ.get("VERIFIED_CI_RUN"), ciAttempt=os.environ.get("VERIFIED_CI_ATTEMPT"))
+    if args.mode in {"verify", "register-release"}:
         if not re.fullmatch(r"[a-f0-9]{64}", args.digest or ""):
             parser.error("verify requires the expected public digest")
+        if args.snapshot and (args.artifact or args.manifest_sha256 or args.mode != "verify"):
+            parser.error("--snapshot verifies JSON alone; use the manifest to verify a whole artifact")
+        if args.mode == "register-release":
+            if not args.artifact or not re.fullmatch(r"[a-f0-9]{40}", args.checkpoint or ""):
+                parser.error("register-release requires --artifact and the expected --checkpoint")
+            checkpoint = register_release(args.artifact, args.checkpoint, args.commit, args.digest, args.manifest_sha256)
+            observe("release-staged", at=datetime.now(UTC).isoformat(), digest=args.digest,
+                    manifestSha256=args.manifest_sha256, checkpointCommit=checkpoint)
+            return
         if args.snapshot:
             verify_snapshot(args.snapshot, args.commit, args.digest)
+        elif args.artifact:
+            expect_edition(json.loads(verify_local(args.artifact, args.manifest_sha256, args.commit, args.digest)),
+                           args.commit, args.digest)
+            print(f"Verified local release {args.manifest_sha256}.")
         else:
-            verify_public(args.commit, args.digest, observe=observe)
+            verify_public(args.commit, args.digest, manifest_sha256=args.manifest_sha256, observe=observe)
         return
-    if args.snapshot:
-        parser.error("--snapshot is only available in verify mode")
+    if args.snapshot or args.artifact or args.manifest_sha256 or args.checkpoint:
+        parser.error("Release verification options are only available in verify and register-release modes")
     observe("cycle-start", mode=args.mode, at=datetime.now(UTC).isoformat())
     parent, saved = load_checkpoint()
     try:
@@ -312,6 +432,7 @@ def main():
         print(f"Public edition probe failed: {type(error).__name__}")
         observe("edition-probe-failed", at=datetime.now(UTC).isoformat(), error=type(error).__name__)
         current = None
+    reconciled, current = reconcile_release(saved, current, observe)
     if current:
         last = saved.get("lastVerifiedPublication") or {}
         observe_public(observe, current, datetime.now(UTC).isoformat(),
@@ -319,18 +440,25 @@ def main():
     if saved.get("edition"):
         validate_snapshot(saved["edition"])
     config = [read_json(ROOT / "data" / name) for name in ("sources.json", "seed.json", "agenda.json")]
-    state, edition, incidents, lines = prepare(*config, saved, current, datetime.now(UTC), args.commit,
+    state, edition, incidents, lines = prepare(*config, reconciled, current, datetime.now(UTC), args.commit,
                                                live=args.mode == "live", clock=lambda: datetime.now(UTC), observe=observe)
     if edition:
         validate_snapshot(edition)
         shutil.copytree(ROOT / "site", ROOT / "dist", dirs_exist_ok=True)
         write_json(ROOT / "dist" / "news.json", edition)
-    if state != saved:
-        save_checkpoint(parent, state)
+    checkpoint = parent
+    written = state != saved
+    if written:
+        try:
+            checkpoint = save_checkpoint(parent, state)
+        except (subprocess.CalledProcessError, RuntimeError) as error:
+            observe("checkpoint-write-failed", at=datetime.now(UTC).isoformat(), error=type(error).__name__)
+            raise
     github_outputs({"publish": str(edition is not None).lower(), "alert": str(bool(incidents)).lower(),
-                    "digest": edition["deployment"]["digest"] if edition else ""}, lines)
+                    "digest": edition["deployment"]["digest"] if edition else "", "checkpoint": checkpoint or ""}, lines)
     outcome = json.loads(next(line.removeprefix("Casares outcome: ") for line in lines if line.startswith("Casares outcome: ")))
-    observe("cycle-prepared", at=datetime.now(UTC).isoformat(), checkpointSaved=True,
+    observe("cycle-prepared", at=datetime.now(UTC).isoformat(), checkpointSaved=written,
+            checkpointOutcome="saved" if written else "unchanged", checkpointCommit=checkpoint,
             newIncidents=sorted(incidents),
             recoveredIncidents=sorted(set(saved.get("incidents", [])) - set(state.get("incidents", []))),
             **{key: value for key, value in outcome.items() if key != "commit"})

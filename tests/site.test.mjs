@@ -9,12 +9,33 @@ const edition = JSON.parse(readFileSync(new URL("../dist/news.json", import.meta
 const sources = verifyEdition(edition);
 const defaults = { query: "", category: "", source: "", order: "newest" };
 
-test("the initial mobile resources fit 300 KiB including the favicon", () => {
-  const names = ["index.html", "news.json", "assets/app.mjs", "assets/model.mjs", "assets/style.css",
+const mobileFiles = ["index.html", "assets/app.mjs", "assets/model.mjs", "assets/style.css",
     "assets/theme.js", "assets/cover-casares.webp", "assets/favicon.ico"];
-  const resources = Object.fromEntries(names.map(name => [name, statSync(new URL(`../dist/${name}`, import.meta.url)).size]));
-  const total = Object.values(resources).reduce((sum, bytes) => sum + bytes, 0);
-  assert.ok(total <= 300 * 1024, `Mobile initial files use ${total} bytes: ${JSON.stringify(resources)}`);
+
+test("the initial mobile resources fit 300 KiB for demo and representative public snapshots", () => {
+  const files = Object.fromEntries(mobileFiles.map(name => [name, statSync(new URL(`../dist/${name}`, import.meta.url)).size]));
+  const counts = { demo: statSync(new URL("../dist/news.json", import.meta.url)).size };
+  for (const size of [34, 41]) {
+    const publicEdition = {
+      ...edition,
+      sources: edition.sources.map(({ id, name, url }) => ({ id, name, url })),
+      articles: Array.from({ length: size }, (_, index) => {
+        const item = edition.articles[index % edition.articles.length];
+        const url = new URL(item.url);
+        url.pathname = `${url.pathname.replace(/\/$/, "")}-muestra-${index + 1}/`;
+        return { ...item, url: url.href, id: index.toString(16).padStart(64, "0"),
+          via: new URL("/feed/", item.url).href };
+      }),
+      deployment: { commit: "a".repeat(40), digest: "a".repeat(64),
+        hasLive: true, publishedAt: "2026-12-04T21:40:10Z" },
+    };
+    verifyEdition(publicEdition);
+    counts[`${size} headlines`] = Buffer.byteLength(JSON.stringify(publicEdition) + "\n");
+  }
+  for (const [fixture, bytes] of Object.entries(counts)) {
+    const total = Object.values(files).reduce((sum, size) => sum + size, bytes);
+    assert.ok(total <= 300 * 1024, `Mobile ${fixture} uses ${total} bytes: ${JSON.stringify(files)}, news.json: ${bytes}`);
+  }
 });
 
 test("desktop desks account for every record, with chronological order inside each desk", () => {
@@ -104,12 +125,30 @@ test("a refresh can update source status without changing the reading edition", 
   const refreshed = structuredClone(edition);
   refreshed.lastAttempt = "2026-12-03T20:05:00Z";
   refreshed.sources[0].lastSuccess = refreshed.lastAttempt;
-  refreshed.sources[0].status = "ok";
+  refreshed.sources[0].status = "partial";
+  verifyEdition(refreshed);
   assert.equal(readingKey(refreshed), readingKey(edition));
   refreshed.articles.unshift({
     ...edition.articles[0], id: "f".repeat(64), published: "2026-12-03",
   });
   assert.notEqual(readingKey(refreshed), readingKey(edition));
+});
+
+test("a refresh only announces changes to the displayed agenda", () => {
+  const refreshed = structuredClone(edition);
+  refreshed.events.reverse();
+  refreshed.events[0].verified = "2026-12-04";
+  assert.equal(readingKey(refreshed), readingKey(edition));
+  refreshed.events[0].status = "cancelled";
+  assert.notEqual(readingKey(refreshed), readingKey(edition));
+});
+
+test("the browser favicon has compact tab-sized ICO frames", () => {
+  const bytes = readFileSync(new URL("../dist/assets/favicon.ico", import.meta.url));
+  assert.equal(bytes.readUInt16LE(0), 0);
+  assert.equal(bytes.readUInt16LE(2), 1);
+  assert.equal(bytes.readUInt16LE(4), 2);
+  assert.deepEqual([bytes[6], bytes[22]], [16, 32]);
 });
 
 test("the snapshot validator rejects foreign links and duplicates", () => {
@@ -162,6 +201,8 @@ test("five RDF formats retain equivalent graph terms and escape literals", () =>
   assert.equal(json[0]["@id"], item.url);
   assert.equal(json[2]["@id"], sources.get(item.source).url);
   assert.equal(json[0]["@type"], "schema:NewsArticle");
+  assert.deepEqual(json[0]["schema:publisher"], { "@id": sources.get(item.source).url });
+  assert.equal(json[0]["schema:creator"], undefined);
   assert.equal(json[0]["schema:headline"]["@value"], item.title);
   assert.equal(json[0]["schema:datePublished"]["@type"], "xsd:date");
   assert.equal(json[0]["prov:wasDerivedFrom"], undefined);
@@ -175,4 +216,20 @@ test("five RDF formats retain equivalent graph terms and escape literals", () =>
   assert.ok(serialized.nt.includes(JSON.stringify(item.title)));
   assert.equal(serialized.nt, serialized.ttl);
   assert.equal(serialized.nt, serialized.n3);
+});
+
+test("RDF distinguishes the Ruta5 publisher from the editorial channel", () => {
+  const ruta5 = "https://noticiasruta5.com/";
+  const channel = "https://noticiasruta5.com/seccion/carlos-casares/";
+  const article = edition.articles.find(item => item.source === "ruta5");
+  const item = { ...article, via: channel };
+  const nodes = JSON.parse(serialize("jsonld", [item], sources))["@graph"];
+  const headline = nodes.find(node => node["@id"] === article.url);
+  assert.deepEqual(headline["schema:publisher"], { "@id": ruta5 });
+  assert.equal(headline["schema:creator"], undefined);
+  assert.equal(nodes.find(node => node["prov:wasDerivedFrom"])["prov:wasDerivedFrom"]["@id"], channel);
+  assert.ok(nodes.some(node => node["@id"] === ruta5 && node["@type"] === "schema:NewsMediaOrganization"));
+  const triples = serialize("nt", [item], sources);
+  assert.ok(triples.includes("<https://schema.org/publisher> <https://noticiasruta5.com/>"));
+  assert.ok(triples.includes("<http://www.w3.org/ns/prov#wasDerivedFrom> <" + channel + ">"));
 });

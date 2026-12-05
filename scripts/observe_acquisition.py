@@ -5,7 +5,9 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
+import re
 from statistics import median
 
 if __package__:
@@ -14,11 +16,83 @@ else:
     from observation_log import PREFIX
 
 
+COMMIT = re.compile(r"[a-f0-9]{40}")
+DIGEST = re.compile(r"[a-f0-9]{64}")
+
+
 def time_of(value):
     if not isinstance(value, str) or len(value) <= 10:
         return None
     value = datetime.fromisoformat(value)
     return value if value.tzinfo else None
+
+
+def text(value):
+    return isinstance(value, str) and bool(value)
+
+
+def strings(values):
+    return isinstance(values, list) and all(text(value) for value in values)
+
+
+def count(value):
+    return type(value) is int and value >= 0
+
+
+def hex_value(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def valid_event(event):
+    """Check fields the reporter consumes, allowing other v1 metadata."""
+    if not text(event.get("kind")) or not hex_value(COMMIT, event.get("commit")):
+        return False
+    if any(event.get(key) is not None and not text(event[key]) for key in ("run", "attempt")):
+        return False
+    kind = event["kind"]
+    if kind in {"source-poll", "source-records", "source-deferred"} and not text(event.get("source")):
+        return False
+    if kind in {"source-poll", "source-records"}:
+        decisions = event.get("decisions", [])
+        if (not isinstance(decisions, list)
+                or any(not isinstance(entry, dict) or not text(entry.get("url"))
+                       or any(key in entry and not text(entry[key]) for key in ("verdict", "channel"))
+                       for entry in decisions)
+                or any(not strings(event.get(key, [])) for key in ("discoveredWithoutDecision", "newAcquisitionURLs"))):
+            return False
+        for entry in decisions:
+            published = entry.get("published")
+            if published is not None and (
+                    not isinstance(published, str)
+                    or (len(published) != 10 and time_of(published) is None)):
+                return False
+    if kind == "source-poll":
+        seconds = event.get("seconds")
+        http = event.get("http")
+        recovery = event.get("recovery")
+        return (all(count(event.get(key)) for key in ("requests", "bytes"))
+                and type(seconds) in {int, float} and math.isfinite(seconds) and seconds >= 0
+                and isinstance(http, dict) and all(count(value) for value in http.values())
+                and all(text(event.get(key)) for key in ("status", "outcome"))
+                and (recovery is None or (isinstance(recovery, dict) and text(recovery.get("status")))))
+    if kind == "source-deferred":
+        return text(event.get("reason"))
+    if kind == "cycle-prepared":
+        return (all(strings(event.get(key, [])) for key in ("newIncidents", "recoveredIncidents"))
+                and ("checkpointSaved" not in event or type(event["checkpointSaved"]) is bool)
+                and ("checkpointOutcome" not in event or text(event["checkpointOutcome"])))
+    if kind == "edition-articles":
+        ids = event.get("ids")
+        return (hex_value(DIGEST, event.get("digest")) and count(event.get("offset"))
+                and isinstance(ids, list) and bool(ids) and all(hex_value(DIGEST, value) for value in ids))
+    if kind == "edition-observed":
+        return (hex_value(DIGEST, event.get("digest")) and count(event.get("articleCount"))
+                and hex_value(COMMIT, event.get("publicCommit"))
+                and ("indexed" not in event or type(event["indexed"]) is bool))
+    if kind == "release-observed":
+        return (hex_value(COMMIT, event.get("publicCommit"))
+                and all(hex_value(DIGEST, event.get(key)) for key in ("digest", "manifestSha256")))
+    return True
 
 
 def read_events(paths):
@@ -29,35 +103,70 @@ def read_events(paths):
                 continue
             try:
                 event = json.loads(line.split(PREFIX, 1)[1])
+                if not isinstance(event, dict) or type(event.get("version")) is not int:
+                    raise ValueError("record lacks a version")
                 if event["version"] != 1:
                     continue
                 at = time_of(event.get("at") or event.get("lastAttempt"))
-                if at is None:
-                    raise ValueError("record lacks a timestamp with offset")
-            except (ValueError, KeyError, TypeError):
+                if at is None or not valid_event(event):
+                    raise ValueError("invalid observation")
+            except (ValueError, TypeError, OverflowError):
                 malformed += 1
                 continue
             events[json.dumps(event, sort_keys=True)] = (at, event)
     return sorted(events.values(), key=lambda row: row[0]), malformed
 
 
+def run_identity(event):
+    if event.get("run") and event.get("attempt"):
+        return event["commit"], event["run"], event["attempt"]
+    return None
+
+
+def index_identity(at, event):
+    return at, event["digest"], event["commit"], event.get("run"), event.get("attempt")
+
+
+def complete_index(parts, count):
+    ids = []
+    for offset, values in sorted(parts.items()):
+        if len(ids) != offset:
+            return None
+        ids.extend(values)
+    return tuple(ids) if len(ids) == len(set(ids)) == count else None
+
+
 def editions(rows):
-    chunks, snapshots = defaultdict(dict), []
+    chunks, snapshots, conflicting_chunks = defaultdict(dict), [], set()
     for at, event in rows:
         if event["kind"] == "edition-articles":
-            chunks[event["digest"]][event["offset"]] = event["ids"]
+            key = index_identity(at, event)
+            previous = chunks[key].setdefault(event["offset"], event["ids"])
+            if previous != event["ids"]:
+                conflicting_chunks.add(key)
         elif event["kind"] == "edition-observed":
             snapshots.append((at, event))
+    decoded, content, conflicting_digests = [], {}, set()
     for at, event in snapshots:
-        parts = sorted(chunks[event["digest"]].items())
-        ids = set()
-        size = 0
-        for offset, values in parts:
-            if size != offset:
-                break
-            size += len(values)
-            ids.update(values)
-        yield at, event, ids if size == len(ids) == event["articleCount"] else None
+        key = index_identity(at, event)
+        ids = None if key in conflicting_chunks else complete_index(chunks.get(key, {}), event["articleCount"])
+        decoded.append((at, event, key, ids))
+        digest = event["digest"]
+        if ids is not None and content.setdefault(digest, ids) != ids:
+            conflicting_digests.add(digest)
+    known = {}
+    for at, event, key, ids in decoded:
+        digest = event["digest"]
+        if digest in conflicting_digests or key in conflicting_chunks:
+            yield at, event, None
+            continue
+        if ids is not None:
+            known[digest] = ids
+        elif key not in chunks and not event.get("indexed"):
+            # A digest can reuse an earlier complete index. Incomplete chunks
+            # from different observations cannot create a new complete index.
+            ids = known.get(digest)
+        yield at, event, set(ids) if ids is not None and len(ids) == event["articleCount"] else None
 
 
 def delay_summary(values):
@@ -71,19 +180,42 @@ def delay(first, last):
 
 def records(rows):
     items = {}
-    prepared = {(event["run"], event["attempt"]) for _, event in rows if event["kind"] == "cycle-prepared"}
+    prepared = defaultdict(list)
+    for at, event in rows:
+        if event["kind"] == "cycle-prepared" and (cycle := run_identity(event)) is not None:
+            prepared[cycle].append((at, event))
     for at, event in rows:
         if event["kind"] not in {"source-poll", "source-records"}:
             continue
         for entry in event.get("decisions", []):
             record = items.setdefault((event["source"], entry["url"]), {"firstObserved": at})
-            record.update(entry)
+            # Decision metadata must not overwrite evidence established by
+            # the run and checkpoint join.
+            record.update({key: entry[key] for key in ("url", "published", "via", "channel", "verdict", "reasons")
+                           if key in entry})
         for url in event.get("discoveredWithoutDecision", []):
             items.setdefault((event["source"], url), {"firstObserved": at})
         for url in event.get("newAcquisitionURLs", []):
             record = items.setdefault((event["source"], url), {"firstObserved": at})
-            if (event["run"], event["attempt"]) in prepared:
-                record.setdefault("firstAcquired", at)
+            if (event["kind"] != "source-poll" or event["requests"] == 0
+                    or event["status"] not in {"ok", "unchanged", "partial"}):
+                continue
+            proofs = prepared.get(run_identity(event), [])
+            if len(proofs) != 1 or proofs[0][0] < at:
+                continue
+            _, proof = proofs[0]
+            if proof.get("checkpointSaved") is not True:
+                continue
+            if proof.get("checkpointOutcome") == "saved" and hex_value(COMMIT, proof.get("checkpointCommit")):
+                evidence = "checkpoint-commit"
+            elif "checkpointOutcome" not in proof:
+                # Older emitters claimed a save even if state was unchanged.
+                evidence = "legacy-checkpoint-claim"
+            else:
+                continue
+            if "firstAcquired" not in record:
+                record["firstAcquired"] = at
+                record["firstAcquisitionEvidence"] = evidence
     return items
 
 
@@ -94,13 +226,20 @@ def article_id(url):
 def aggregate(rows, published):
     reports, schedules, prepared = {}, [], 0
     incidents, recoveries = Counter(), Counter()
+    polled, requested, deferred = set(), set(), set()
+    last_scheduled = last_release = None
     for at, event in rows:
         if event["kind"] == "cycle-start" and event.get("trigger") == "schedule":
             schedules.append(at)
+            last_scheduled = {"at": at.isoformat(), **{key: event[key] for key in
+                              ("run", "attempt", "commit", "workflowSha", "eventHeadSha", "ciRun", "ciAttempt")
+                              if key in event}}
         if event["kind"] == "cycle-prepared":
             prepared += 1
             incidents.update(event.get("newIncidents", []))
             recoveries.update(event.get("recoveredIncidents", []))
+        if event["kind"] == "release-observed":
+            last_release = event
         if event["kind"] not in {"source-poll", "source-deferred"}:
             continue
         source = reports.setdefault(event["source"], {"attempts": 0, "valid": 0, "requests": 0, "bytes": 0,
@@ -108,7 +247,13 @@ def aggregate(rows, published):
                                                       "deferred": Counter(), "recovery": Counter()})
         if event["kind"] == "source-deferred":
             source["deferred"][event["reason"]] += 1
+            if (cycle := run_identity(event)) is not None:
+                deferred.add(cycle)
             continue
+        if (cycle := run_identity(event)) is not None:
+            polled.add(cycle)
+            if event["requests"] > 0:
+                requested.add(cycle)
         source["attempts"] += 1
         source["valid"] += event["status"] in {"ok", "unchanged"}
         for field in ("lastAttempt", "lastSuccess", "latestPublication", "failures"):
@@ -132,6 +277,7 @@ def aggregate(rows, published):
         source["recoveryAdmissions"] = sum("firstAcquired" in item for item in recovered)
         acquired = [(url, item) for url, item in items.items() if "firstAcquired" in item]
         source["firstAcquisitionsObserved"] = len(acquired)
+        source["firstAcquisitionEvidence"] = Counter(item["firstAcquisitionEvidence"] for _, item in acquired)
         source["firstDetectionsObserved"] = len(items)
         acquisition_delays, publication_delays, distribution_delays = [], [], []
         for url, item in acquired:
@@ -148,9 +294,15 @@ def aggregate(rows, published):
         source["acquisitionToPublicObservation"] = delay_summary(distribution_delays)
     last = published[-1][1] if published else None
     return {"scheduledStartsObserved": len(schedules), "preparedCyclesObserved": prepared,
+            "lastScheduledStartObserved": last_scheduled,
+            "cyclesWithRequestsObserved": len(requested), "cyclesOnlyDeferredObserved": len(deferred - polled),
             "scheduleGapsOver30m": [round(delay(left, right), 2) for left, right in zip(schedules, schedules[1:])
                                    if right - left > timedelta(minutes=30)],
             "publicProbesObserved": len(published), "lastPublicObservation": last,
+            "publicIndicesUnavailable": sum(ids is None for _, _, ids in published),
+            "lastExactReleaseObserved": last_release,
+            "releaseProbeFailures": sum(event["kind"] == "release-probe-failed" for _, event in rows),
+            "checkpointWriteFailures": sum(event["kind"] == "checkpoint-write-failed" for _, event in rows),
             "publicProbeFailures": sum(event["kind"] == "edition-probe-failed" for _, event in rows),
             "incidents": incidents, "recoveries": recoveries, "sources": reports}
 
@@ -184,6 +336,7 @@ def compare_sample(sample, rows, end):
             else:
                 status = "indeterminate"
             results.append({**note, "source": key[0], "status": status,
+                            **({"acquisitionEvidence": item["firstAcquisitionEvidence"]} if "firstAcquired" in item else {}),
                             "firstPublicObservation": publication.isoformat() if publication else None})
             by_source[key[0]][status] += 1
     statuses = Counter(item["status"] for item in results)

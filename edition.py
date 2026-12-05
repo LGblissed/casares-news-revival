@@ -79,10 +79,11 @@ ISO_TIME = re.compile(
 class SourceError(Exception):
     """A source response cannot safely update the edition."""
 
-    def __init__(self, message, status="unavailable", retry_after=None):
+    def __init__(self, message, status="unavailable", retry_after=None, *, progress=None):
         super().__init__(message)
         self.status = status
         self.retry_after = retry_after
+        self.progress = progress or {}
 
 
 def read_json(path):
@@ -258,8 +259,12 @@ def parse_feed(body, source, now, selection=None, observations=None, *, via=None
         raise SourceError("invalid feed XML", "invalid") from error
     if root.tag == "rss":
         entries = root.findall("./channel/item")
+        empty_feed = not entries and all(plain(root.findtext(f"./channel/{tag}"))
+                                         for tag in ("title", "link", "description"))
     elif root.tag == ATOM + "feed":
         entries = root.findall(ATOM + "entry")
+        empty_feed = not entries and all(plain(root.findtext(ATOM + tag))
+                                         for tag in ("title", "id", "updated"))
     else:
         raise SourceError("expected an RSS or Atom feed", "invalid")
     articles = []
@@ -319,7 +324,7 @@ def parse_feed(body, source, now, selection=None, observations=None, *, via=None
             selection["uncertain"] += 1
         else:
             selection["filtered"] += 1
-    if not valid_entries:
+    if not valid_entries and not empty_feed:
         raise SourceError("feed contains no usable articles", "invalid")
     return articles
 
@@ -405,6 +410,8 @@ def structured_nodes(value):
 
 
 RUTA5_ARTICLE = re.compile(r"/nota/[1-9][0-9]*/[^/]+/?")
+RUTA5_LIST_LIMIT = 250
+RUTA5_DETAIL_BUDGET = 12
 MONTHS = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
 
 
@@ -420,10 +427,13 @@ class NewsMarkup(HTMLParser):
         self.link = None
         self.heading = None
         self.script = None
+        self.ancillary = 0
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if tag == "a":
+        if tag in {"aside", "footer"}:
+            self.ancillary += 1
+        if tag == "a" and not self.ancillary:
             href = attrs.get("href") or ""
             # Ruta5 declares its own origin as <base>; only normalize its known article paths.
             if href.startswith(("./nota/", "nota/")):
@@ -441,12 +451,12 @@ class NewsMarkup(HTMLParser):
         if self.script is not None:
             self.script.append(data)
             return
-        if self.link:
-            self.link[1].append(data)
         if self.heading:
             self.heading[1].append(data)
 
     def handle_endtag(self, tag):
+        if tag in {"aside", "footer"} and self.ancillary:
+            self.ancillary -= 1
         if tag == "script" and self.script is not None:
             self.scripts.append("".join(self.script))
             self.script = None
@@ -454,7 +464,10 @@ class NewsMarkup(HTMLParser):
             self.links.append(self.link)
             self.link = None
         if self.heading and tag == self.heading[0]:
-            self.headings.setdefault(tag, []).append(plain(" ".join(self.heading[1])))
+            text = plain(" ".join(self.heading[1]))
+            self.headings.setdefault(tag, []).append(text)
+            if tag == "h2" and self.link:
+                self.link[1].append(text)
             self.heading = None
 
 
@@ -507,64 +520,115 @@ def ruta5_publication(body, source, url):
         raise SourceError("invalid Ruta5 publication metadata", "invalid") from error
 
 
-def parse_ruta5(body, source, now, previous, request, robots, observations, *, seen=None):
+def ruta5_id(url):
+    path = urlsplit(url).path
+    return path.split("/")[2] if RUTA5_ARTICLE.fullmatch(path) else None
+
+
+def ruta5_listing(body, source, seen):
     parser = NewsMarkup()
     try:
         parser.feed(body.decode("utf-8-sig", errors="replace"))
     except (ValueError, AssertionError) as error:
         raise SourceError("invalid Ruta5 listing markup", "invalid") from error
     links = {}
-    for href, _ in parser.links:
+    for href, headlines in parser.links:
         try:
             url = canonical_url(href, source)
         except ValueError:
             continue
-        key = urlsplit(url).path.split("/")[2]
-        links.setdefault(key, url)
-        if len(links) >= 250:
+        if key := ruta5_id(url):
+            links.setdefault(key, {"url": url, "headline": next(iter(headlines), "")})
+        if len(links) >= RUTA5_LIST_LIMIT:
             break
     if seen is not None:
-        seen.update(links.values())
+        seen.update(candidate["url"] for candidate in links.values())
     if not links:
         section = set(parser.headings.get("title", [])) | {parser.metadata.get("og:title")}
         headings = {words(heading) for tag in ("h1", "h2", "h3") for heading in parser.headings.get(tag, [])}
         if "Carlos Casares - Noticias Ruta5" in section and headings & {"no hay noticias", "no hay noticias para mostrar"}:
-            return [], previous.get("reviewed", []), False, 0
+            return {}
         raise SourceError("Ruta5 listing has no recognizable article cards or explicit empty state", "invalid")
-    allowed = {key: url for key, url in links.items() if robots_allows(robots, url)}
-    if not allowed:
-        raise SourceError("Ruta5 detail pages are disallowed by robots.txt", "blocked")
-    known_urls = set(previous.get("observations", {}))
-    known_urls.update(item["url"] for item in previous.get("articles", []) if item["via"] != item["url"])
-    prior = {urlsplit(url).path.split("/")[2] for url in known_urls if RUTA5_ARTICLE.fullmatch(urlsplit(url).path)}
+    return links
+
+
+def parse_ruta5(body, source, now, previous, request, robots, observations, *, seen=None):
+    known_urls = list(previous.get("observations", {}))
+    known_urls.extend(item["url"] for item in previous.get("articles", []) if item["via"] != item["url"])
+    known = {key: url for url in known_urls if (key := ruta5_id(url))}
     reviewed = set(previous.get("reviewed", []))
-    articles = []
-    errors = []
-    requested = 0
-    for key, url in allowed.items():
-        if key in prior or url in reviewed:
+    pending = {}
+    saved_pending = previous.get("sectionPending", [])
+    for candidate in saved_pending[:RUTA5_LIST_LIMIT] if isinstance(saved_pending, list) else ():
+        if not isinstance(candidate, dict) or not isinstance(url := candidate.get("url"), str):
             continue
-        if requested == 12:
-            break
+        try:
+            if canonical_url(url, source) != url:
+                continue
+        except ValueError:
+            continue
+        if (key := ruta5_id(url)) and robots_allows(robots, url):
+            headline = candidate.get("headline")
+            pending[key] = {"url": url, "headline": headline[:320] if isinstance(headline, str) else ""}
+    listing_at_limit = bool(previous.get("sectionListingAtLimit"))
+    if body is not None:
+        links = ruta5_listing(body, source, seen)
+        listing_at_limit = len(links) == RUTA5_LIST_LIMIT
+        allowed = {key: candidate for key, candidate in links.items() if robots_allows(robots, candidate["url"])}
+        if links and not allowed:
+            raise SourceError("Ruta5 detail pages are disallowed by robots.txt", "blocked")
+        if not links:
+            pending.clear()
+        for key, candidate in allowed.items():
+            url, headline = candidate["url"], candidate["headline"]
+            entry = observations.get(url)
+            listed_before = entry.get("listingHeadline") if entry else None
+            known_url = known.get(key)
+            if known_url == url and entry and headline and not listed_before:
+                # Establish the comparison baseline for observations saved by older revisions.
+                entry["listingHeadline"] = headline
+            correction = known_url == url and headline and listed_before and headline != listed_before
+            if correction or (known_url is None and url not in reviewed):
+                pending[key] = candidate
+            else:
+                pending.pop(key, None)
+    queue_overflow = len(pending) > RUTA5_LIST_LIMIT
+    pending = dict(list(pending.items())[:RUTA5_LIST_LIMIT])
+    last_error = None
+    usable = 0
+    requested = 0
+    for key, candidate in list(pending.items())[:RUTA5_DETAIL_BUDGET]:
+        url = candidate["url"]
+        del pending[key]
         requested += 1
         try:
             status, _, body = request(url, headers={"Accept": "text/html"}, limit=1024 * 1024)
             if status != 200:
                 raise SourceError(f"Ruta5 article returned HTTP {status}")
             item, tags, lead, local_dateline = ruta5_publication(body, source, url)
+            usable += 1
             if acceptable_date(item["published"], source, now):
                 entry = observation(source, item, tags, lead, observations.get(url), local_dateline=local_dateline)
+                if headline := candidate["headline"]:
+                    entry["listingHeadline"] = headline
                 observations[url] = entry
-                articles.append(entry)
             elif sort_time(item["published"]) <= now:
                 reviewed.add(url)
+            else:
+                pending[key] = candidate
         except SourceError as error:
-            errors.append(error)
+            pending[key] = candidate
+            last_error = error
             if error.retry_after or error.status == "blocked":
                 break
-    if errors and (not articles or errors[-1].retry_after):
-        raise errors[-1]
-    return [record for entry in articles if (record := selected_record(entry))], sorted(reviewed)[-60:], bool(errors), requested
+    state = {"reviewed": sorted(reviewed)[-60:], "sectionDetailRequests": requested,
+             "sectionPending": list(pending.values()), "sectionListingAtLimit": listing_at_limit,
+             "sectionQueueOverflow": queue_overflow}
+    if last_error and not usable:
+        raise SourceError(str(last_error), last_error.status, last_error.retry_after, progress=state) from last_error
+    if last_error and last_error.retry_after:
+        state["retryAfter"] = last_error.retry_after
+    return state, last_error is not None
 
 
 def review_observations(source, previous, now, recheck):
@@ -872,8 +936,11 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None):
         robots_checked = checked
         robots = body if status == 200 else b""
     calendar = source.get("format") in {"events-html", "sicc-cards"}
-    current_context = (source.get("localScope") != "section" or ruta5 or calendar
-                       or previous.get("feedContext") == FEED_CONTEXT_VERSION)
+    if ruta5:
+        current_context = isinstance(previous.get("sectionPending"), list)
+    else:
+        current_context = (source.get("localScope") != "section" or calendar
+                           or previous.get("feedContext") == FEED_CONTEXT_VERSION)
     validators = previous.get("validators", {}) if same_feed and previous.get("policy") == policy and current_context else {}
     headers = {"Accept": "text/html" if calendar or ruta5 else "application/rss+xml, application/atom+xml, application/xml, text/xml",
                **validators}
@@ -882,22 +949,31 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None):
     except SourceError as error:
         raise SourceError(f"feed request: {error}", error.status, error.retry_after) from error
     cached_response = (status == 304 and same_feed and current_context and previous.get("lastSuccess")
-                       and (validators or (recheck and previous.get("validators"))))
-    if cached_response and not contextual:
+                       and (validators or (not ruta5 and recheck and previous.get("validators"))))
+    if cached_response and not contextual and not ruta5:
         result = {**previous, "lastSuccess": checked, "status": "unchanged", "robotsChecked": robots_checked}
         return result
     if status != 200 and not cached_response:
         raise SourceError(f"feed returned HTTP {status}", "blocked" if status == 410 else "unavailable")
-    section_state = {"sectionDetailRequests": 0} if ruta5 else {}
+    section_state = {}
     observations = review_observations(source, previous, now, recheck) if contextual else {}
-    if cached_response:
+    if ruta5:
+        # A context revision reopens the old listing, including its rejected URLs.
+        try:
+            section_state, partial = parse_ruta5(None if cached_response else body, source, now,
+                                                {} if recheck or not same_feed else previous,
+                                                request, robots, observations, seen=seen)
+        except SourceError as error:
+            if error.progress:
+                error.progress.update(feed=source["feed"], policy=policy, robotsChecked=robots_checked,
+                                      robotsRules=robots.decode("utf-8-sig", errors="replace"),
+                                      validators=validators if cached_response else {})
+            raise
+        if not contextual:
+            incoming = [record for entry in observations.values() if (record := selected_record(entry))]
+    elif cached_response:
         incoming = []
         partial = False
-    elif ruta5:
-        # A context revision reopens the old listing, including its rejected URLs.
-        incoming, reviewed, partial, requested = parse_ruta5(body, source, now, {} if recheck else previous,
-                                                             request, robots, observations, seen=seen)
-        section_state = {"reviewed": reviewed, "sectionDetailRequests": requested}
     elif calendar:
         incoming = parse_events(body, source, now)
         partial = False
@@ -916,8 +992,8 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None):
             section_state["retryAfter"] = retry_after
         newest = ordered(entry["article"] for entry in observations.values())[:OBSERVATION_LIMIT]
         observations = {item["url"]: observations[item["url"]] for item in newest}
-        details, detail_retry = enrich_observations(source, observations, robots, request, now,
-                                                    retry_after or previous.get("detailRetryAfter"))
+        details, detail_retry = (0, None) if ruta5 else enrich_observations(
+            source, observations, robots, request, now, retry_after or previous.get("detailRetryAfter"))
         incoming = [record for entry in observations.values() if (record := selected_record(entry))]
         section_state.update(observations=observations, detailRequests=details, contextRechecked=recheck,
                              detailRetryAfter=detail_retry)
@@ -962,7 +1038,8 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None):
         "lastSuccess": checked,
         "validators": validators if cached_response else {header: response[key] for header, key in
                        [("If-None-Match", "ETag"), ("If-Modified-Since", "Last-Modified")]
-                       if not partial and key in response and len(response[key]) <= 512
+                       if not partial and not section_state.get("sectionQueueOverflow")
+                       and key in response and len(response[key]) <= 512
                        and not re.search(r"[\r\n]", response[key])},
     }
 
@@ -1035,7 +1112,7 @@ def collect(sources, previous, now, request=fetch, *, scheduled=False, clock=Non
             if result.get("retryAfter") is None:
                 result.pop("retryAfter", None)
         except SourceError as error:
-            result = {**prior, "status": error.status, "failures": prior.get("failures", 0) + 1}
+            result = {**prior, **error.progress, "status": error.status, "failures": prior.get("failures", 0) + 1}
             if error.retry_after:
                 result["retryAfter"] = error.retry_after
             metrics["error"] = str(error)
@@ -1063,6 +1140,10 @@ def collect(sources, previous, now, request=fetch, *, scheduled=False, clock=Non
         ]
         metrics["lastSuccess"] = result["lastSuccess"]
         metrics["failures"] = result["failures"]
+        if "sectionPending" in result:
+            metrics["pendingSectionDetails"] = len(result["sectionPending"])
+            metrics["sectionListingAtLimit"] = result.get("sectionListingAtLimit", False)
+            metrics["sectionQueueOverflow"] = result.get("sectionQueueOverflow", False)
         if "selection" in result and result["status"] in HEALTHY:
             metrics["lastFeedSelection"] = result["selection"]
         if "observations" in result:
@@ -1137,7 +1218,9 @@ def public_edition(sources, state, seed_date, attempt):
         "sources": [{"id": source["id"], "name": source["name"], "url": source["url"],
                      "status": state[source["id"]]["status"],
                      "lastSuccess": state[source["id"]]["lastSuccess"],
-                     "acceptance": source.get("acceptance", "PENDING")} for source in sources],
+                      "acceptance": source.get("acceptance", "PENDING"),
+                      **({"publisherUrl": source["publisherUrl"]} if "publisherUrl" in source else {})}
+                     for source in sources],
         "articles": ordered(articles.values()),
         "events": list(events.values()),
     }
@@ -1152,13 +1235,13 @@ def main():
     parser.add_argument("command", choices=("build", "refresh"))
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--state", type=Path, default=ROOT / ".cache" / "edition.json")
-    parser.add_argument("--authorized", action="store_true", help="Refresh only sources with recorded approval")
+    parser.add_argument("--authorized", action="store_true", help="Apply the scheduled intervals for approved sources")
     args = parser.parse_args()
     sources = read_json(ROOT / "data" / "sources.json")
     seed = read_json(ROOT / "data" / "seed.json")
     agenda = ROOT / "data" / "agenda.json"
     demo_events = [event_record(record) for record in read_json(agenda)] if agenda.is_file() else []
-    to_collect = authorized_sources(sources) if args.authorized else sources
+    to_collect = authorized_sources(sources)
     if args.authorized and not to_collect:
         parser.error("no configured source has verified acquisition and recorded reuse evidence")
     with edition_lock(args.state.with_suffix(".lock")):

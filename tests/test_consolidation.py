@@ -4,9 +4,10 @@ from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import Mock
 
 from edition import SourceError, acceptable_date, collect, read_json, refresh_source, seed_state
-from scripts import observe_acquisition, production
+from scripts import observe_acquisition, production, readiness
 from test_acquisition import NOW, ROOT, SOURCES, feed
 
 
@@ -160,6 +161,116 @@ class ConsolidationTests(unittest.TestCase):
         stats = observe_acquisition.aggregate(rows, list(observe_acquisition.editions(rows)))
         self.assertEqual(stats["sources"]["ruta5"]["originalToAcquisition"]["n"], 1)
         self.assertEqual(stats["sources"]["ruta5"]["originalToPublicObservation"]["n"], 1)
+
+    def test_logs_ignore_unsupported_versions_and_reject_malformed_v1_records(self):
+        prefix = observe_acquisition.PREFIX
+        base = {"version": 1, "at": NOW.isoformat(), "commit": "a" * 40, "run": "1", "attempt": "1"}
+        records = [
+            {**base, "kind": "cycle-start", "trigger": "schedule"},
+            base,
+            {**base, "kind": "source-poll", "source": "ruta5", "requests": "two"},
+            {**base, "kind": "edition-articles", "offset": -1},
+            {**base, "kind": "source-deferred", "source": "ruta5", "run": []},
+            {**base, "version": 2},
+        ]
+        log = Mock(spec=Path)
+        log.read_text.return_value = "\n".join(prefix + json.dumps(record) for record in records)
+        events, malformed = observe_acquisition.read_events([log])
+        self.assertEqual(malformed, 4)
+        self.assertEqual([record["kind"] for _, record in events], ["cycle-start"])
+        self.assertEqual(observe_acquisition.aggregate(events, [])["scheduledStartsObserved"], 1)
+
+    def test_article_index_rejects_conflicting_chunks_and_partial_indices_do_not_combine(self):
+        a, b = "a" * 64, "b" * 64
+        start = NOW
+        base = {"commit": "c" * 40, "digest": "d" * 64, "attempt": "1", "articleCount": 2}
+
+        def index(at, run, *parts):
+            event = {**base, "run": run}
+            return [(at, {**event, "kind": "edition-observed", "indexed": True}),
+                    *((at, {**event, "kind": "edition-articles", "offset": offset, "ids": ids})
+                      for offset, ids in parts)]
+
+        earlier = index(start, "1", (0, [a, b]))
+        duplicate = index(start + timedelta(minutes=1), "2", (0, [a, b]), (0, [a, b]))
+        conflicting = index(start + timedelta(minutes=2), "3", (0, [a]), (0, [b]), (1, [a]))
+        partial = index(start + timedelta(minutes=3), "4", (0, [a]))
+        partial += index(start + timedelta(minutes=4), "5", (1, [b]))
+        reused = (start + timedelta(minutes=5), {**base, "run": "6", "kind": "edition-observed", "indexed": False})
+        contested = index(start + timedelta(minutes=6), "7", (0, [b, a]))
+        rows = [*earlier, *duplicate, *conflicting, *partial, reused]
+        self.assertEqual([ids for _, _, ids in observe_acquisition.editions(rows)],
+                         [{a, b}, {a, b}, None, None, None, {a, b}])
+        self.assertTrue(all(ids is None for _, _, ids in observe_acquisition.editions(rows + contested)))
+
+    def test_acquisition_requires_matching_later_checkpoint_evidence(self):
+        url = "https://example.test/report/"
+        commit = "a" * 40
+        base = {"commit": commit, "run": "2", "attempt": "1", "trigger": "schedule"}
+        poll = (NOW, {**base, "kind": "source-poll", "source": "ruta5", "status": "ok", "outcome": "updated",
+                      "requests": 1, "bytes": 20, "seconds": 1, "http": {"200": 1}, "newAcquisitionURLs": [url]})
+        deferred = (NOW, {**base, "run": "3", "kind": "source-deferred", "source": "ruta5",
+                          "reason": "minimum-interval"})
+        claim = {"kind": "cycle-prepared", **base}
+        key = ("ruta5", url)
+        for event in (
+            {**claim, "checkpointSaved": False},
+            {**claim, "checkpointSaved": False, "checkpointOutcome": "unchanged"},
+            {**claim, "checkpointSaved": False, "checkpointOutcome": "failed"},
+            {**claim, "checkpointSaved": True, "attempt": "2"},
+            {**claim, "checkpointSaved": True, "commit": "b" * 40},
+            {**claim, "checkpointSaved": True, "run": None},
+        ):
+            with self.subTest(event=event):
+                rows = [poll, (NOW + timedelta(seconds=1), event)]
+                self.assertNotIn("firstAcquired", observe_acquisition.records(rows)[key])
+        old = (NOW - timedelta(seconds=1), {**claim, "checkpointSaved": True})
+        self.assertNotIn("firstAcquired", observe_acquisition.records([old, poll])[key])
+        saved_at = NOW + timedelta(seconds=1)
+        saved = (saved_at, {**claim, "checkpointSaved": True, "checkpointOutcome": "saved",
+                            "checkpointCommit": "c" * 40})
+        acquired = observe_acquisition.records([poll, saved])[key]
+        self.assertEqual(acquired["firstAcquired"], NOW)
+        self.assertEqual(acquired["firstAcquisitionEvidence"], "checkpoint-commit")
+        report = observe_acquisition.aggregate([poll, deferred, saved], [])
+        self.assertEqual(report["cyclesWithRequestsObserved"], 1)
+        self.assertEqual(report["cyclesOnlyDeferredObserved"], 1)
+        self.assertEqual(report["sources"]["ruta5"]["firstAcquisitionEvidence"], {"checkpoint-commit": 1})
+
+    def test_readiness_uses_local_calendar_and_approved_sources(self):
+        now = datetime.fromisoformat("2026-12-05T00:10:00Z")
+        snapshot = {
+            "sources": [{"id": "approved", "status": "ok", "lastSuccess": now.isoformat()},
+                        {"id": "pending", "status": "ok", "lastSuccess": now.isoformat()}],
+            "articles": [
+                {"source": "approved", "url": "/0", "via": "/feed", "published": "2026-11-21"},
+                {"source": "approved", "url": "/1", "via": "/feed", "published": "2026-11-21T02:59:00Z"},
+                {"source": "approved", "url": "/2", "via": "/feed", "published": "2026-12-05"},
+                {"source": "approved", "url": "/3", "via": "/3", "published": "2026-12-04"},
+                {"source": "pending", "url": "/4", "via": "/feed", "published": "2026-12-04"},
+            ]
+        }
+        result = readiness.source_evidence(snapshot, now, ["approved"])
+        self.assertEqual(set(result), {"approved"})
+        self.assertEqual(result["approved"]["feedItems"], 3)
+        self.assertEqual(result["approved"]["recentFeedItems"], 1)
+
+    def test_release_observation_is_separate_from_json_probe_and_checkpoint_write(self):
+        commit = "a" * 40
+        base = {"commit": commit, "publicCommit": "c" * 40, "digest": "d" * 64, "run": "1", "attempt": "1"}
+        snapshot = {**base, "kind": "edition-observed", "articleCount": 1}
+        release = {**base, "kind": "release-observed", "manifestSha256": "e" * 64}
+        failed = (NOW, {**base, "kind": "checkpoint-write-failed"})
+        published = [(NOW, snapshot, None)]
+        self.assertFalse(observe_acquisition.valid_event({**release, "manifestSha256": None}))
+        self.assertTrue(observe_acquisition.valid_event(release))
+        report = observe_acquisition.aggregate([(NOW, snapshot), failed], published)
+        self.assertIsNone(report["lastExactReleaseObserved"])
+        report = observe_acquisition.aggregate([(NOW, snapshot), failed, (NOW, release)], published)
+        self.assertEqual(report["lastExactReleaseObserved"], release)
+        self.assertEqual(report["lastPublicObservation"], snapshot)
+        self.assertEqual(report["publicIndicesUnavailable"], 1)
+        self.assertEqual(report["checkpointWriteFailures"], 1)
 
 
 if __name__ == "__main__":

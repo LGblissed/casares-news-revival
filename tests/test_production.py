@@ -62,11 +62,15 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(state["edition"], self.baseline)
         self.calls.clear()
         later = NOW + timedelta(minutes=30)
-        updated, unchanged, _, _ = self.cycle(later, state, edition)
+        updated, unchanged, _, lines = self.cycle(later, state, edition)
         self.assertIsNone(unchanged)
         self.assertEqual(self.calls, [])
         self.assertEqual(updated["collectors"], state["collectors"])
         self.assertEqual(updated["lastVerifiedPublication"]["digest"], public_hash(edition))
+        outcome = next(json.loads(line.removeprefix("Casares outcome: ")) for line in lines
+                       if line.startswith("Casares outcome: "))
+        self.assertEqual(outcome["collectionOutcome"], "deferred")
+        self.assertEqual(outcome["polledSources"], {})
         due = NOW + timedelta(hours=3)
         updated, unchanged, _, _ = self.cycle(due, updated, edition)
         self.assertIsNone(unchanged)
@@ -92,6 +96,17 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(alerts, {"portal"})
         _, _, alerts, _ = self.cycle(NOW, second, None, live=False)
         self.assertFalse(alerts)
+
+    def test_acquisition_fallback_category_preserves_the_curated_topic(self):
+        source = next(source for source in self.sources if source["id"] == "casares-multimedios")
+        states = seed_state(self.sources, self.seed)
+        original = next(item for item in states[source["id"]]["articles"] if item["category"] == "Educación")
+        updated = {**original, "title": original["title"] + " · ampliación",
+                   "published": "2026-11-20T17:00:00Z", "category": "General", "via": source["feed"]}
+        states[source["id"]]["articles"] = [updated]
+        candidate = production.build_candidate(self.sources, [source], self.seed, self.agenda, states, NOW)
+        recorded = next(item for item in candidate["articles"] if item["id"] == original["id"])
+        self.assertEqual(recorded, {**updated, "category": "Educación"})
 
     def test_robots_cache_preserves_conditional_requests(self):
         source = next(source for source in self.sources if source["id"] == "municipalidad")

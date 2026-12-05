@@ -11,6 +11,10 @@ import sys
 from time import monotonic
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from edition import CASARES, authorized_sources, local_day
+
 PYTHON = sys.executable
 NPM = shutil.which("npm.cmd" if os.name == "nt" else "npm")
 NODE = shutil.which("node")
@@ -63,19 +67,26 @@ class Run:
         return status == "passed"
 
 
-def source_evidence(edition, day):
-    cutoff = (day - timedelta(days=14)).isoformat()
-    return {
+def source_evidence(edition, now, approved):
+    day = now.astimezone(CASARES).date()
+    today = day.isoformat()
+    cutoff = (day - timedelta(days=13)).isoformat()
+    evidence = {
         source["id"]: {
-            "status": source["status"],
-            "lastSuccess": source["lastSuccess"],
-            "feedItems": sum(item["source"] == source["id"] and item["via"] != item["url"]
-                             for item in edition["articles"]),
-            "recentFeedItems": sum(item["source"] == source["id"] and item["via"] != item["url"]
-                                   and item["published"][:10] >= cutoff for item in edition["articles"]),
+            "status": source.get("status"),
+            "lastSuccess": source.get("lastSuccess"),
+            "feedItems": 0,
+            "recentFeedItems": 0,
         }
-        for source in edition["sources"]
+        for source in edition["sources"] if source["id"] in approved
     }
+    for item in edition["articles"]:
+        source = evidence.get(item["source"])
+        if source is None or item["via"] == item["url"]:
+            continue
+        source["feedItems"] += 1
+        source["recentFeedItems"] += cutoff <= local_day(item["published"]) <= today
+    return evidence
 
 
 def main():
@@ -99,25 +110,28 @@ def main():
     live_dir = output / "live"
     live_evidence = False
     source_config = json.loads((ROOT / "data" / "sources.json").read_text(encoding="utf-8"))
-    approved = [item["id"] for item in source_config
-                if item.get("acceptance") == "ACTIVE" and item.get("reuseEvidence")]
+    approved = [item["id"] for item in authorized_sources(source_config)]
     run.record("publication-source-approval", "passed" if approved else "blocked", executed=True, approved=approved)
     if args.offline:
         run.record("live-collector", "skipped", reason="Offline mode")
         run.record("live-freshness", "skipped", reason="Offline mode")
+    elif not approved:
+        run.record("live-collector", "blocked", reason="No approved acquisition sources")
+        run.record("live-freshness", "blocked", reason="No approved acquisition sources")
     else:
-        run.command("live-collector", [PYTHON, "edition.py", "refresh", "--state",
+        run.command("live-collector", [PYTHON, "edition.py", "refresh", "--authorized", "--state",
                     str(output / "live-state.json"), "--out", str(live_dir)], network=True, timeout=100)
         live_snapshot = live_dir / "news.json"
         if live_snapshot.is_file():
-            evidence = source_evidence(json.loads(live_snapshot.read_text(encoding="utf-8")), now.date())
+            evidence = source_evidence(json.loads(live_snapshot.read_text(encoding="utf-8")), now, approved)
             live_evidence = any(source["status"] in {"ok", "unchanged"} and source["recentFeedItems"] for source in evidence.values())
             if live_evidence:
                 run.record("live-freshness", "passed", executed=True, sources=evidence)
             else:
                 available = any(source["status"] in {"ok", "unchanged"} for source in evidence.values())
                 run.record("live-freshness", "failed" if available else "blocked", executed=True,
-                           reason="No successful source supplied a publication dated within 14 days", sources=evidence)
+                           reason="No successful source supplied a publication in the last 14 local calendar days",
+                           sources=evidence)
         else:
             run.record("live-freshness", "blocked", reason="No live snapshot produced")
 

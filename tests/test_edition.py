@@ -62,6 +62,19 @@ class EditionTests(unittest.TestCase):
             with self.subTest(body=invalid), self.assertRaises(SourceError):
                 parse_feed(invalid, SOURCE, NOW)
 
+    def test_empty_feed_requires_recognizable_channel_metadata(self):
+        sources = (
+            b"<rss><channel><title>Medio</title><link>https://example.test/</link>"
+            b"<description>Noticias locales</description></channel></rss>",
+            b'<feed xmlns="http://www.w3.org/2005/Atom"><title>Medio</title><id>urn:medium</id>'
+            b"<updated>2026-12-03T07:00:00Z</updated></feed>",
+        )
+        for feed in sources:
+            with self.subTest(feed=feed):
+                selection = {}
+                self.assertEqual(parse_feed(feed, SOURCE, NOW, selection), [])
+                self.assertEqual(selection["seen"], 0)
+
     def test_calendar_revision_and_cancellation_keep_the_same_identity(self):
         calendar = {**SOURCE, "format": "events-html", "category": "Cultura"}
         def markup(start, status, url="/festival/"):

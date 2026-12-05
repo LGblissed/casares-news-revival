@@ -40,7 +40,7 @@ class RdfRoundTrip(unittest.TestCase):
         expected = Graph()
         for item in payload["articles"]:
             source = sources[item["source"]]
-            article, publisher = URIRef(item["url"]), URIRef(source["url"])
+            article, publisher = URIRef(item["url"]), URIRef(source.get("publisherUrl", source["url"]))
             record = BNode()
             date_type = XSD.date if len(item["published"]) == 10 else XSD.dateTime
             triples = [

@@ -38,6 +38,8 @@ let desktop;
 let desktopLoad;
 let desktopLayout = false;
 const expandedDesks = new Set();
+let readingEntry;
+const entryReadings = new Map();
 
 function node(tag, value, className) {
   const element = document.createElement(tag);
@@ -335,10 +337,8 @@ function selectSection(section, saved) {
   });
   if (news) elements["news-heading"].textContent = labels[section];
   updateNewsOptions();
-  if (saved) {
-    if (edition) restoreFilters(saved);
-    else initialReading = saved;
-  }
+  if (!edition) initialReading = saved;
+  else if (saved) restoreFilters(saved);
   if (edition) renderArticles();
   if (section === "agenda") renderAgenda();
   elements.avanzado.hidden = !news;
@@ -348,6 +348,12 @@ function captureReading() {
   return { section: currentSection, scroll: window.scrollY, count: visibleCount, filterOpen,
     ...(desktopLayout && { desks: [...expandedDesks] }),
     values: Object.fromEntries(filterFields.map(id => [id, elements[id].value])) };
+}
+
+function enterHistory(state) {
+  readingEntry = state?.readingEntry ?? crypto.getRandomValues(new Uint32Array(2)).join("-");
+  if (!state?.readingEntry) history.replaceState({ ...state, readingEntry }, "");
+  return entryReadings.get(readingEntry) ?? state?.reading;
 }
 
 function restoreFilters(saved) {
@@ -394,8 +400,11 @@ function navigate(event) {
   const link = event.currentTarget;
   const next = link.dataset.section;
   if (location.hash !== link.hash) {
-    history.replaceState({ reading: captureReading() }, "");
+    const reading = captureReading();
+    entryReadings.set(readingEntry, reading);
+    history.replaceState({ readingEntry, reading }, "");
     history.pushState(null, "", link.hash);
+    enterHistory(null);
   }
   if (currentSection !== next) {
     resetNewsFilters();
@@ -422,15 +431,18 @@ await arrangeMobile();
 if (typeof phone.addEventListener === "function") phone.addEventListener("change", arrangeMobile);
 else phone.addListener?.(arrangeMobile);
 selectSection("noticias");
-useHash(history.state?.reading);
+useHash(enterHistory(history.state));
 history.scrollRestoration = "manual";
 window.addEventListener("popstate", event => {
-  useHash(event.state?.reading);
+  if (edition) entryReadings.set(readingEntry, captureReading());
+  useHash(enterHistory(event.state));
   if (event.state?.reading || navigation.some(link => link.hash === location.hash) || !location.hash) {
     sectionHeading().focus({ preventScroll: true });
   }
 });
-window.addEventListener("pagehide", () => history.replaceState({ reading: captureReading() }, ""));
+window.addEventListener("pagehide", () => {
+  if (edition) history.replaceState({ readingEntry, reading: captureReading() }, "");
+});
 elements["agenda-filters"].addEventListener("submit", event => event.preventDefault());
 elements["agenda-filters"].addEventListener("input", renderAgenda);
 
@@ -440,9 +452,14 @@ function setOptions(select, options) {
   if (options.some(([id]) => id === value)) select.value = value;
 }
 
+function editionStatus(message) {
+  const status = elements["edition-status"];
+  if (status.textContent !== message) status.textContent = message;
+}
+
 function updateMetadata(updateSources = true) {
   const acquired = edition.deployment?.hasLive ?? edition.sources.some(source => source.lastSuccess);
-  const date = acquired ? edition.deployment?.publishedAt : edition.seedDate;
+  const date = acquired ? edition.deployment?.publishedAt ?? edition.lastAttempt : edition.seedDate;
   elements["edition-date"].hidden = !date;
   if (date) {
     const format = desktopLayout ? desktop.desktopDate(date) : null;
@@ -451,12 +468,12 @@ function updateMetadata(updateSources = true) {
     elements["edition-date"].dateTime = date;
   }
   if (!acquired) {
-    elements["edition-status"].textContent = edition.lastAttempt
-      ? "Edición de respaldo · Fuentes sin conexión" : "Edición de respaldo";
+    editionStatus(edition.lastAttempt
+      ? "Edición de respaldo · Fuentes sin actualización" : "Edición de respaldo");
   } else {
     const newest = edition.articles[0]?.published;
-    elements["edition-status"].textContent = newest && Date.now() - timestamp(newest) > 7 * day
-      ? "Las últimas noticias de esta edición pueden estar desactualizadas." : "";
+    editionStatus(newest && Date.now() - timestamp(newest) > 7 * day
+      ? "Las últimas noticias de esta edición pueden estar desactualizadas." : "");
   }
   if (updateSources) {
     elements["source-list"].replaceChildren(...edition.sources.map(source => {
@@ -475,12 +492,12 @@ function applyEdition(candidate, anchorUrl) {
   edition = candidate.data;
   sources = candidate.sources;
   lastPayload = candidate.payload;
+  updateMetadata(changed);
+  if (!changed) return;
   activeReadingKey = candidate.key;
   pendingEdition = undefined;
   elements["new-edition"].hidden = true;
   elements["update-status"].textContent = "";
-  updateMetadata();
-  if (!changed) return;
 
   updateNewsOptions();
   elements.filters.hidden = !edition.articles.length;
@@ -502,11 +519,12 @@ async function loadEdition() {
   if (loading) return;
   loading = true;
   if (!edition) {
-    elements["edition-status"].textContent = "Cargando la edición…";
+    editionStatus("Cargando la edición…");
     elements.empty.hidden = true;
     elements.list.setAttribute("aria-busy", "true");
   }
   let timeout;
+  let problem = "No se pudo conectar con el sitio";
   try {
     let signal;
     if (typeof AbortSignal.timeout === "function") {
@@ -519,20 +537,22 @@ async function loadEdition() {
     const response = await fetch(new URL("../news.json", import.meta.url), {
       cache: "no-cache", signal,
     });
-    if (!response.ok) throw new Error("Edition request failed");
+    if (!response.ok) {
+      problem = "Edición no disponible en el sitio";
+      throw new Error("Edition request failed");
+    }
     const payload = await response.text();
     if (payload === lastPayload) {
       lastSuccessfulLoad = Date.now();
-      pendingEdition = undefined;
-      elements["new-edition"].hidden = true;
-      elements["update-status"].textContent = "";
-      updateMetadata(!phone.matches);
+      updateMetadata(false);
       return;
     }
+    problem = "La edición recibida no es válida";
     const data = JSON.parse(payload);
     const candidate = { data, sources: verifyEdition(data), payload, key: readingKey(data) };
     lastSuccessfulLoad = Date.now();
     if (edition && (edition.articles.length || edition.events?.length) && candidate.key !== activeReadingKey) {
+      updateMetadata(false);
       pendingEdition = candidate;
       elements["new-edition"].hidden = false;
       const status = elements["update-status"];
@@ -542,8 +562,7 @@ async function loadEdition() {
     applyEdition(candidate);
   } catch {
     elements.list.setAttribute("aria-busy", "false");
-    elements["edition-status"].textContent = edition
-      ? "Sin conexión · Mostrando la edición disponible" : "Edición no disponible";
+    editionStatus(edition ? `${problem} · Mostrando la edición disponible` : problem);
     if (!edition) showEmpty("No se pudo cargar la edición. Volvé a intentar.", "Reintentar");
   } finally {
     if (timeout !== undefined) clearTimeout(timeout);

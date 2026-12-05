@@ -72,7 +72,7 @@ function Wait-Run([string]$key, [string]$id, [switch]$ReturnFailure) {
     $until = [DateTimeOffset]::UtcNow.AddMinutes(28)
     do {
         $run = Api "repos/$repo/actions/runs/$id"
-        if ($run.head_sha -ne $result.commit) { throw "$key is running a different commit." }
+        if ($key -eq 'ci' -and $run.head_sha -ne $result.commit) { throw 'CI is running a different commit.' }
         if ($run.status -eq 'completed') {
             $result[$key].conclusion = $run.conclusion
             Save-Result
@@ -88,6 +88,7 @@ function Read-LiveOutcome($run) {
     $jobs = @((Api "repos/$repo/actions/runs/$($run.id)/attempts/$($run.run_attempt)/jobs").jobs)
     $collector = $jobs | Where-Object { $_.name -eq 'prepare' } | Select-Object -First 1
     $deploy = $jobs | Where-Object { $_.name -eq 'deploy' } | Select-Object -First 1
+    $result.live.eventHeadSha = $run.head_sha
     $result.live.jobs = @($jobs | ForEach-Object { @{ id = $_.id; name = $_.name; conclusion = $_.conclusion; url = $_.html_url } })
     Save-Result
     if (!$collector -or !$collector.id) { throw "No preparation job in $($result.live.url). Inspect the workflow trigger and job status." }
@@ -101,7 +102,7 @@ function Read-LiveOutcome($run) {
             $outcome = [pscustomobject]@{
                 commit = $Matches[1]; digest = $Matches[2]
                 publication = if ($Matches[3] -eq 'True') { 'required' } else { 'verified' }
-                acquisition = 'healthy'; degradedSources = @()
+                acquisition = 'unknown'; degradedSources = @()
             }
         } elseif ($line -cmatch 'New persistent incidents: ([a-z0-9-]+(?:, [a-z0-9-]+)*)\.') {
             $incidents = @($Matches[1] -split ', ')
@@ -109,7 +110,7 @@ function Read-LiveOutcome($run) {
     }
     if (!$outcome -or $outcome.commit -cne $result.commit -or $outcome.digest -cnotmatch '^[a-f0-9]{64}$' -or
         $outcome.publication -notin @('required', 'verified', 'unverified') -or
-        $outcome.acquisition -notin @('healthy', 'degraded', 'failed')) {
+        $outcome.acquisition -notin @('healthy', 'degraded', 'failed', 'deferred', 'not-requested', 'unknown')) {
         throw 'The preparation job did not supply a valid expected SHA, digest and outcome. Inspect collection, build and checkpoint persistence.'
     }
     $degraded = @($outcome.degradedSources + $incidents | Where-Object { $_ -cmatch '^[a-z0-9-]+$' } | Sort-Object -Unique)
@@ -117,6 +118,8 @@ function Read-LiveOutcome($run) {
     $result.live.degradedSources = $degraded
     $result.live.publicationDecision = $outcome.publication
     $result.live.expectedDigest = $outcome.digest
+    $result.live.effectiveCommit = $outcome.commit
+    $result.live.prepareArtifactVerification = $outcome.artifactVerification
     Save-Result
 
     if ($degraded.Count) {
@@ -193,13 +196,55 @@ function Check-Production([string]$expectedDigest = '') {
     }
     Run python @((Join-Path $root 'scripts/production.py'), 'verify', '--snapshot', $snapshotPath,
         '--commit', $result.commit, '--digest', $digest)
-    $result.publication = [ordered]@{ conclusion = 'verified'; commit = $result.commit; digest = $digest; url = $web }
+    $result.publication = [ordered]@{ conclusion = 'verified'; scope = 'json-only'; commit = $result.commit;
+        digest = $digest; digestEvidence = $(if ($expectedDigest) { 'expected' } else { 'served' }); url = $web }
     $result.web = $web
     Save-Result
-    Write-Host "Pages published and verified: $($result.commit) at $web"
+    Write-Host "Pages JSON verified: $($result.commit) at $web"
     foreach ($publisher in (@(Get-RecentPress $snapshot) | Group-Object { $_.source })) {
         Write-Host "Public articles acquired in the last seven local days: $($publisher.Name) ($($publisher.Count))."
     }
+}
+
+function Read-ScheduledActivity($run, $collector) {
+    $activity = [ordered]@{ effectiveCommit = $null; pollsWithRequests = 0; deferredSources = 0; reason = $null }
+    try {
+        $lines = @(Run gh @('run', 'view', '--repo', $repo, '--job', [string]$collector.id, '--log'))
+    } catch {
+        $activity.reason = 'The preparation job finished, but its acquisition log could not be read.'
+        return $activity
+    }
+    $records = @(foreach ($line in $lines) {
+        if ($line -notmatch 'CASARES_OBSERVATION ({.*})s*$') { continue }
+        try { $record = $Matches[1] | ConvertFrom-Json }
+        catch { continue }
+        if ($record.version -eq 1 -and $record.trigger -eq 'schedule' -and
+            $record.run -ceq [string]$run.id -and $record.attempt -ceq [string]$run.run_attempt -and
+            $record.commit -cmatch '^[a-f0-9]{40}$' -and
+            $record.kind -in @('cycle-start', 'cycle-prepared', 'source-poll', 'source-deferred')) {
+            $record
+        }
+    })
+    $commits = @($records.commit | Sort-Object -Unique)
+    if ($commits.Count -ne 1) {
+        $activity.reason = 'The log did not identify one effective collection revision for this run attempt.'
+        return $activity
+    }
+    $activity.effectiveCommit = $commits[0]
+    if ($activity.effectiveCommit -cne $result.commit) {
+        $activity.reason = "Preparation used effective SHA $($activity.effectiveCommit) instead of $($result.commit)."
+        return $activity
+    }
+    $activity.pollsWithRequests = @($records | Where-Object {
+        $_.kind -eq 'source-poll' -and ($_.requests -is [int] -or $_.requests -is [long]) -and $_.requests -gt 0
+    }).Count
+    $activity.deferredSources = @($records | Where-Object { $_.kind -eq 'source-deferred' -and $_.source -is [string] -and $_.source } |
+        Select-Object -ExpandProperty source -Unique).Count
+    if ($activity.pollsWithRequests -eq 0) {
+        $activity.reason = if ($activity.deferredSources) { 'Source deferrals were observed without publisher requests.' }
+            else { 'No publisher requests were evidenced in the preparation log.' }
+    }
+    return $activity
 }
 
 function Check-ScheduledRun([DateTimeOffset]$afterCi) {
@@ -214,7 +259,7 @@ function Check-ScheduledRun([DateTimeOffset]$afterCi) {
         liveEnabled = $liveEnabled; afterCi = $afterCi.ToUniversalTime().ToString('o'); latest = $null
     }
     if ($latest) {
-        $result.schedule.latest = [ordered]@{ url = $latest.html_url; commit = $latest.head_sha; at = $latest.created_at }
+        $result.schedule.latest = [ordered]@{ url = $latest.html_url; eventHeadSha = $latest.head_sha; at = $latest.created_at }
     }
     if ($workflow.state -ne 'active' -or !$liveEnabled) {
         $result.schedule.conclusion = 'disabled'
@@ -224,10 +269,11 @@ function Check-ScheduledRun([DateTimeOffset]$afterCi) {
         return
     }
     foreach ($run in $runs) {
-        if ($run.head_branch -ne 'main' -or $run.head_sha -ne $result.commit -or $run.event -ne 'schedule' -or
+        if ($run.head_branch -ne 'main' -or $run.event -ne 'schedule' -or
             [DateTimeOffset]$run.created_at -lt $afterCi) { continue }
         if (!$result.schedule.url) {
             $result.schedule.url = $run.html_url
+            $result.schedule.workflowConclusion = $run.conclusion
             $result.schedule.conclusion = if ($run.status -eq 'completed') { $run.conclusion } else { $run.status }
             if ($result.schedule.conclusion -eq 'success') { $result.schedule.conclusion = 'collection-unverified' }
         }
@@ -240,13 +286,23 @@ function Check-ScheduledRun([DateTimeOffset]$afterCi) {
         $failedJobs = @($jobs | Where-Object { $_.conclusion -notin @('success', 'skipped') })
         $alertOnly = $run.conclusion -eq 'failure' -and $failedJobs.Count -eq 1 -and
             $failedJobs[0].name -eq 'attention' -and $failedJobs[0].conclusion -eq 'failure'
-        if ($collector -and ($run.conclusion -eq 'success' -or $alertOnly)) {
+        if ($collector) {
             $result.schedule.url = $run.html_url
             $result.schedule.id = $run.id
+            $result.schedule.eventHeadSha = $run.head_sha
             $result.schedule.collectorJob = $collector.id
-            $result.schedule.conclusion = if ($alertOnly) { 'success-with-source-alert' } else { 'success' }
-            if ($alertOnly) { Write-Warning "Automatic collection completed with a monitoring alert. $($run.html_url)" }
-            Write-Host "Automatic collection verified: $($run.html_url)"
+            $result.schedule.activity = Read-ScheduledActivity $run $collector
+            if ($result.schedule.activity.pollsWithRequests -gt 0) {
+                $result.schedule.conclusion = if ($alertOnly) { 'success-with-source-alert' }
+                    elseif ($run.conclusion -ne 'success') { 'requests-observed-with-workflow-failure' }
+                    else { 'success' }
+                if ($alertOnly) { Write-Warning "Scheduled publisher requests accompanied a monitoring alert. $($run.html_url)" }
+                Write-Host "Scheduled publisher requests observed: $($run.html_url)"
+            } else {
+                $result.schedule.conclusion = if ($result.schedule.activity.deferredSources -gt 0) { 'deferred' } else { 'collection-unverified' }
+                $result.schedule.reason = $result.schedule.activity.reason
+                Write-Host "Automatic collection: $($result.schedule.conclusion). $($result.schedule.reason) $($run.html_url)"
+            }
             return
         }
         break
@@ -255,14 +311,14 @@ function Check-ScheduledRun([DateTimeOffset]$afterCi) {
         if ($result.schedule.conclusion -eq 'collection-unverified') {
             $result.schedule.reason = 'The workflow finished, but the collection step did not complete successfully.'
         }
-        Write-Host "Automatic collection: $($result.schedule.conclusion). $($result.schedule.url)"
+        Write-Host "Scheduled run: $($result.schedule.conclusion). $($result.schedule.url)"
         if ($result.schedule.reason) { Write-Host $result.schedule.reason }
         return
     }
     if (!$latest) {
         $result.schedule.reason = 'GitHub has not recorded a scheduled run for Pages.'
-    } elseif ($latest.head_sha -ne $result.commit -or $latest.head_branch -ne 'main') {
-        $result.schedule.reason = "The latest scheduled run used a different revision or branch. $($latest.html_url)"
+    } elseif ($latest.head_branch -ne 'main') {
+        $result.schedule.reason = "The latest scheduled run used a different branch. $($latest.html_url)"
     } else {
         $result.schedule.reason = "The latest scheduled run was created before CI verified this revision. $($latest.html_url)"
     }
@@ -304,9 +360,9 @@ try {
             $result.live = [ordered]@{ id = $CheckRun; url = "$repoUrl/actions/runs/$CheckRun"; conclusion = 'unverified' }
             Set-Phase 'collection'
             $run = Api "repos/$repo/actions/runs/$CheckRun"
-            if ($run.head_sha -ne $result.commit -or $run.head_branch -ne 'main' -or
+            if ($run.head_branch -ne 'main' -or
                 $run.path -ne '.github/workflows/pages.yml' -or $run.event -notin @('workflow_dispatch', 'workflow_run', 'schedule')) {
-                throw "Run $CheckRun does not belong to the Pages workflow for the current main SHA. Select its matching run."
+                throw "Run $CheckRun does not belong to the Pages workflow on main. Select its matching run."
             }
             $run = Wait-Run 'live' $CheckRun -ReturnFailure
             Read-LiveOutcome $run
