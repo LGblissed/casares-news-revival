@@ -2,6 +2,21 @@
   "use strict";
 
   const root = document.documentElement;
+  const desktopMedia = "(width > 960px), (width > 760px) and (height > 480px), (width > 760px) and (orientation: portrait)";
+  if (typeof window.matchMedia === "function" && window.matchMedia(desktopMedia).matches) {
+    const desktopStyle = document.createElement("link");
+    desktopStyle.id = "desktop-style";
+    desktopStyle.rel = "stylesheet";
+    desktopStyle.media = desktopMedia;
+    desktopStyle.href = new URL("./desktop.css", document.currentScript.src).href;
+    desktopStyle.setAttribute("blocking", "render");
+    desktopStyle.addEventListener("error", () => {
+      root.classList.remove("desktop-layout");
+      desktopStyle.remove();
+    }, { once: true });
+    root.classList.add("desktop-layout");
+    document.head.append(desktopStyle);
+  }
   const key = "casares-theme";
   const system = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
   let manual = readTheme("sessionStorage") || readTheme("localStorage");

@@ -134,18 +134,22 @@ function updateFilterControls() {
 
 function loadDesktop() {
   if (desktopLoad) return desktopLoad;
-  const stylesheet = node("link");
-  stylesheet.rel = "stylesheet";
-  stylesheet.href = new URL("./desktop.css", import.meta.url);
-  stylesheet.media = "(width > 960px), (width > 760px) and (height > 480px), (width > 760px) and (orientation: portrait)";
-  const css = new Promise((resolve, reject) => {
+  const initialStyle = byId("desktop-style");
+  const stylesheet = initialStyle || node("link");
+  if (!initialStyle) {
+    stylesheet.rel = "stylesheet";
+    stylesheet.href = new URL("./desktop.css", import.meta.url);
+    stylesheet.media = "(width > 960px), (width > 760px) and (height > 480px), (width > 760px) and (orientation: portrait)";
+  }
+  const css = stylesheet.sheet ? Promise.resolve() : new Promise((resolve, reject) => {
     stylesheet.addEventListener("load", resolve, { once: true });
     stylesheet.addEventListener("error", reject, { once: true });
   });
-  document.head.append(stylesheet);
+  if (!initialStyle) document.head.append(stylesheet);
   desktopLoad = Promise.all([import("./desktop.mjs"), css]).then(([module]) =>
     module.createDesktopView(elements, navigate, () => ({ edition, sources }), applySearch)).catch(() => {
     stylesheet.remove();
+    document.documentElement.classList.remove("desktop-layout");
     desktopLoad = undefined;
     return null;
   });
@@ -159,7 +163,7 @@ async function arrangeMobile() {
     desktopLayout = enabled;
     desktop.arrange(enabled);
     if (!enabled && labels[currentSection]) elements["news-heading"].textContent = labels[currentSection];
-  }
+  } else if (!enabled) document.documentElement.classList.remove("desktop-layout");
   if (phone.matches) elements["edition-overview"].after(elements.cover);
   else if (!desktopLayout) elements.noticias.before(elements.cover);
   coverImage.loading = phone.matches ? "eager" : "lazy";
@@ -427,10 +431,10 @@ function applySearch(query) {
 for (const link of [...navigation, elements["agenda-shortcut"]]) {
   link.addEventListener("click", navigate);
 }
+selectSection("noticias");
 await arrangeMobile();
 if (typeof phone.addEventListener === "function") phone.addEventListener("change", arrangeMobile);
 else phone.addListener?.(arrangeMobile);
-selectSection("noticias");
 useHash(enterHistory(history.state));
 history.scrollRestoration = "manual";
 window.addEventListener("popstate", event => {

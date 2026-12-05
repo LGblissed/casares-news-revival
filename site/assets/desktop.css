@@ -45,6 +45,7 @@
 .desktop-layout body::before { height: 4px; background: linear-gradient(90deg, var(--accent) 66%, var(--gold) 66%); }
 .desktop-layout .skip { z-index: 31; }
 .desktop-layout main.container, .desktop-layout footer.container { width: min(100%, 1360px); padding-inline: var(--desk-gutter); }
+.desktop-layout main.container:has(#list[aria-busy="true"]):has(#noticias:not([hidden])) { min-block-size: 100svh; }
 .desktop-layout a { text-underline-offset: .2em; }
 .desktop-layout header.container {
   position: sticky;

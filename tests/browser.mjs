@@ -506,6 +506,51 @@ async function verifyThemeWithoutNews() {
   }
 }
 
+async function verifyDesktopBootstrap() {
+  const desktop = { viewport: { width: 1365, height: 768 } };
+  const noScript = await browser.newPage({ ...desktop, javaScriptEnabled: false });
+  try {
+    await noScript.goto(url);
+    assert.ok(await noScript.getByText(/Activá JavaScript para consultar la edición/).isVisible());
+    assert.ok(await noScript.getByRole("navigation", { name: "Principal" }).isVisible());
+  } finally { await noScript.close(); }
+
+  for (const asset of ["desktop.css", "desktop.mjs"]) {
+    const page = await browser.newPage(desktop);
+    try {
+      await page.route(`**/assets/${asset}`, route => route.abort());
+      await page.goto(url);
+      await page.locator(stories).first().waitFor();
+      assert.equal(await page.locator(".desktop-layout").count(), 0, `${asset} must fall back gracefully`);
+      assert.ok(await page.getByRole("navigation", { name: "Principal" }).isVisible());
+    } finally { await page.close(); }
+  }
+
+  const page = await browser.newPage(desktop);
+  let releaseModule;
+  const moduleHeld = new Promise(release => { releaseModule = release; });
+  const requests = [];
+  page.on("request", request => {
+    if (/\/desktop\.(css|mjs)$/.test(request.url())) requests.push(new URL(request.url()).pathname.split("/").at(-1));
+  });
+  try {
+    await page.route("**/assets/desktop.mjs", async route => { await moduleHeld; await route.continue(); });
+    await page.goto(url, { waitUntil: "commit" });
+    await page.waitForFunction(() => document.getElementById("desktop-style")?.sheet && document.querySelector("header"));
+    assert.equal(await page.locator("header").evaluate(el => getComputedStyle(el).position), "sticky");
+    await page.setViewportSize({ width: 390, height: 844 });
+    releaseModule();
+    await page.locator(stories).first().waitFor();
+    assert.equal(await page.locator(".desktop-layout").count(), 0, "mobile before desktop startup must not keep a desktop shell");
+    await page.setViewportSize(desktop.viewport);
+    await page.locator(".desktop-layout .wire-card").first().waitFor();
+    assert.deepEqual(requests.sort(), ["desktop.css", "desktop.mjs"], "breakpoint changes must reuse the desktop assets");
+  } finally {
+    releaseModule();
+    await page.close();
+  }
+}
+
 async function verifyMobileReading() {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true,
     hasTouch: true, colorScheme: "light" });
@@ -972,6 +1017,7 @@ async function verifyBrowser() {
   assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   const darkViolations = await auditPage(mobile, "mobile-dark-320");
   await verifyThemeWithoutNews();
+  await verifyDesktopBootstrap();
   await verifyMobileReading();
   await verifyMobileFeatureEdges();
 
