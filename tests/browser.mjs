@@ -1188,7 +1188,8 @@ async function verifyPublicEdition() {
         assert.ok(requested.has(coverName));
         if (mobileCover !== desktopCover) assert.ok(!requested.has(options.isMobile ? desktopCover : mobileCover));
       }
-      await page.getByRole("searchbox", { name: "Buscar titulares", exact: true }).fill(expected.title.trim().slice(0, 120));
+      const search = page.getByRole("searchbox", { name: "Buscar titulares", exact: true });
+      await search.fill(expected.title.trim().slice(0, 120));
       const link = page.locator(`${stories} h3 a[href=${JSON.stringify(expected.url)}]`);
       await link.waitFor();
       assert.equal(await link.textContent(), expected.title);
@@ -1199,7 +1200,8 @@ async function verifyPublicEdition() {
       for (const name of ["assets/desktop.mjs", "assets/desktop.css"]) {
         assert.equal(requested.has(name), !options.isMobile, name);
       }
-      await page.locator('.sections [data-section="agenda"]').press("Enter");
+      await search.press("Enter");
+      await page.locator('.sections [data-section="agenda"]').click();
       await page.locator("#agenda").waitFor({ state: "visible" });
       assert.ok(await page.locator("#noticias").isHidden());
       await Promise.all(checks);
