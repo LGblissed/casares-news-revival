@@ -1,4 +1,4 @@
-import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, relatedArticles, sectionArticles, selectLead, verifyEdition } from "./model.mjs";
+import { agendaEvents, filterArticles, pageArticles, PAGE_SIZE, readingKey, relatedArticles, sectionArticles, selectLead, validDay, verifyEdition } from "./model.mjs";
 
 const byId = id => document.getElementById(id);
 const elements = Object.fromEntries([
@@ -277,13 +277,22 @@ function renderArticles(anchorUrl) {
 }
 
 function renderAgenda() {
-  const filters = { date: elements["agenda-date"].value, category: elements["agenda-category"].value,
+  const dateField = elements["agenda-date"];
+  const value = dateField.value.trim();
+  const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/u.exec(value);
+  const date = match ? `${match[3]}-${match[2].padStart(2, "0")}-${match[1].padStart(2, "0")}` : "";
+  const invalid = !!value && !validDay(date);
+  dateField.setAttribute("aria-invalid", String(invalid));
+  if (invalid) dateField.setAttribute("aria-describedby", "agenda-count");
+  else dateField.removeAttribute("aria-describedby");
+  const filters = { date, category: elements["agenda-category"].value,
     past: elements["agenda-period"].value === "past", changes: elements["agenda-period"].value === "changes",
     now: Date.now() };
-  const events = agendaEvents(edition?.events ?? [], dayFormat.format(new Date()), filters);
+  const events = invalid ? [] : agendaEvents(edition?.events ?? [], dayFormat.format(new Date()), filters);
   const filtered = filters.date || filters.category || filters.changes || filters.past;
-  elements["agenda-count"].textContent = filtered ? `${events.length} ${events.length === 1 ? "actividad" : "actividades"}` : "";
-  elements["agenda-empty"].hidden = !!events.length;
+  elements["agenda-count"].textContent = invalid ? "Ingresá una fecha válida en formato día/mes/año."
+    : filtered ? `${events.length} ${events.length === 1 ? "actividad" : "actividades"}` : "";
+  elements["agenda-empty"].hidden = invalid || !!events.length;
   elements["agenda-empty"].textContent = edition
     ? "No hay actividades verificadas para esta selección." : "Todavía no se pudo cargar la agenda.";
   const statuses = { cancelled: "Cancelada", rescheduled: "Reprogramada", postponed: "Postergada" };
@@ -383,7 +392,8 @@ function enterHistory(state) {
 function restoreFilters(saved) {
   for (const id of filterFields) {
     const control = elements[id];
-    const value = saved.values[id];
+    let value = saved.values[id];
+    if (id === "agenda-date" && typeof value === "string" && validDay(value)) value = value.split("-").reverse().join("/");
     if (typeof value === "string" &&
         (control.tagName !== "SELECT" || [...control.options].some(option => option.value === value))) control.value = value;
   }
@@ -467,8 +477,11 @@ window.addEventListener("popstate", event => {
 window.addEventListener("pagehide", () => {
   if (edition) history.replaceState({ readingEntry, reading: captureReading() }, "");
 });
-elements["agenda-filters"].addEventListener("submit", event => event.preventDefault());
-elements["agenda-filters"].addEventListener("input", renderAgenda);
+elements["agenda-filters"].addEventListener("submit", event => {
+  event.preventDefault();
+  renderAgenda();
+});
+elements["agenda-filters"].addEventListener("change", renderAgenda);
 
 function setOptions(select, options) {
   const value = select.value;

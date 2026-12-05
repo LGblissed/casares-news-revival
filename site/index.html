@@ -96,7 +96,7 @@
     <section id="agenda" aria-labelledby="agenda-heading" tabindex="-1">
       <div class="section-heading"><h2 id="agenda-heading" tabindex="-1">Agenda</h2><p id="agenda-count" role="status"></p></div>
       <form id="agenda-filters" class="filters agenda-filters" aria-label="Filtrar agenda" hidden>
-        <label>Fecha <input type="date" id="agenda-date"></label>
+        <label>Fecha (día/mes/año) <input id="agenda-date" type="text" placeholder="dd/mm/aaaa" autocomplete="off" maxlength="10"></label>
         <label>Categoría <select id="agenda-category"><option value="">Todas</option></select></label>
         <label>Período <select id="agenda-period"><option value="upcoming">Próximas</option><option value="past">Pasadas</option><option value="changes">Cambios y cancelaciones</option></select></label>
       </form>

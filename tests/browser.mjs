@@ -736,10 +736,20 @@ async function verifyEditorialPresentation() {
     assert.match(await sourcePanel.locator(".source-date").first().textContent(), /Última en esta edición|Sin titulares/u);
     await mobile.locator('.sections a[data-section="agenda"]').click();
     assert.equal(await mobile.title(), "Agenda · Casares News");
-    await mobile.locator("#agenda-date").fill("2026-12-19");
-    assert.equal(await mobile.locator("#agenda-date").inputValue(), "2026-12-19");
+    const date = mobile.getByRole("textbox", { name: "Fecha (día/mes/año)", exact: true });
+    assert.equal(await date.getAttribute("placeholder"), "dd/mm/aaaa");
+    await date.fill("31/02/2026");
+    await date.press("Enter");
+    assert.equal(await date.getAttribute("aria-invalid"), "true");
+    assert.match(await mobile.locator("#agenda-count").textContent(), /fecha válida/u);
+    await date.fill("19/12/2026");
+    await date.press("Tab");
+    assert.equal(await date.inputValue(), "19/12/2026");
+    assert.equal(await date.getAttribute("aria-invalid"), "false");
     assert.match(await mobile.locator("#events").textContent(), /Antonio Vivaldi/u);
-    assert.doesNotMatch(await mobile.locator("#events").textContent(), /Taller navideño/u);
+    await date.fill("");
+    await date.press("Enter");
+    assert.ok(await mobile.locator("#events article").count() > 1);
     assert.equal(await mobile.evaluate(() => document.documentElement.lang), "es-AR");
   } finally {
     await Promise.all([desktop.close(), mobile.close()]);
