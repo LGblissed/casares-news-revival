@@ -89,9 +89,10 @@ def valid_event(event):
         return (hex_value(DIGEST, event.get("digest")) and count(event.get("articleCount"))
                 and hex_value(COMMIT, event.get("publicCommit"))
                 and ("indexed" not in event or type(event["indexed"]) is bool))
-    if kind == "release-observed":
+    if kind in {"release-observed", "release-confirmed"}:
         return (hex_value(COMMIT, event.get("publicCommit"))
-                and all(hex_value(DIGEST, event.get(key)) for key in ("digest", "manifestSha256")))
+                and all(hex_value(DIGEST, event.get(key)) for key in ("digest", "manifestSha256"))
+                and (kind == "release-observed" or hex_value(COMMIT, event.get("checkpointCommit"))))
     return True
 
 
@@ -227,7 +228,7 @@ def aggregate(rows, published):
     reports, schedules, prepared = {}, [], 0
     incidents, recoveries = Counter(), Counter()
     polled, requested, deferred = set(), set(), set()
-    last_scheduled = last_release = None
+    last_scheduled = last_release = last_confirmation = None
     for at, event in rows:
         if event["kind"] == "cycle-start" and event.get("trigger") == "schedule":
             schedules.append(at)
@@ -238,8 +239,10 @@ def aggregate(rows, published):
             prepared += 1
             incidents.update(event.get("newIncidents", []))
             recoveries.update(event.get("recoveredIncidents", []))
-        if event["kind"] == "release-observed":
+        if event["kind"] in {"release-observed", "release-confirmed"}:
             last_release = event
+        if event["kind"] == "release-confirmed":
+            last_confirmation = event
         if event["kind"] not in {"source-poll", "source-deferred"}:
             continue
         source = reports.setdefault(event["source"], {"attempts": 0, "valid": 0, "requests": 0, "bytes": 0,
@@ -301,6 +304,11 @@ def aggregate(rows, published):
             "publicProbesObserved": len(published), "lastPublicObservation": last,
             "publicIndicesUnavailable": sum(ids is None for _, _, ids in published),
             "lastExactReleaseObserved": last_release,
+            "lastDurableConfirmationObserved": last_confirmation,
+            "confirmationFailures": sum(event["kind"] == "release-confirmation-failed" for _, event in rows),
+            "supersededReleases": sum(event["kind"] == "release-superseded" for _, event in rows),
+            "collectionOutcomes": Counter(event["collectionOutcome"] for _, event in rows
+                                          if event["kind"] == "cycle-prepared" and text(event.get("collectionOutcome"))),
             "releaseProbeFailures": sum(event["kind"] == "release-probe-failed" for _, event in rows),
             "checkpointWriteFailures": sum(event["kind"] == "checkpoint-write-failed" for _, event in rows),
             "publicProbeFailures": sum(event["kind"] == "edition-probe-failed" for _, event in rows),
@@ -347,17 +355,99 @@ def compare_sample(sample, rows, end):
             "notes": results}
 
 
+def schedule_inventory(inventory, events, start, end, *, complete=False):
+    """Measure Pages schedule starts from an exported run inventory, across commits."""
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("schedule window requires time zones")
+    start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+    if start >= end:
+        raise ValueError("schedule window must have positive duration")
+    runs = {}
+    first_attempts = {}
+    rows = inventory["workflow_runs"]
+    total = inventory.get("total_count")
+    if complete and total is not None and total != len({row["id"] for row in rows}):
+        raise ValueError("inventory total_count differs from the number of distinct exported runs")
+    for row in rows:
+        if row.get("event") != "schedule" or row.get("head_branch", "main") != "main":
+            continue
+        run = str(row["id"])
+        attempt = row["run_attempt"]
+        created = time_of(row["created_at"])
+        started = time_of(row.get("run_started_at"))
+        if created is None or type(attempt) is not int or attempt < 1 or (started and started < created):
+            raise ValueError(f"invalid timestamps or attempt for scheduled run {run}")
+        if run in runs and runs[run] != created:
+            raise ValueError(f"conflicting creation timestamps for scheduled run {run}")
+        runs[run] = created
+        if attempt != 1:
+            continue
+        if run in first_attempts and first_attempts[run] != started:
+            raise ValueError(f"conflicting first attempt records for scheduled run {run}")
+        first_attempts[run] = started
+
+    registered = {run for run, at in runs.items() if start <= at < end}
+    starts = {run: at for run, at in first_attempts.items() if at and start <= at < end}
+    times = sorted(starts.values())
+    gaps = [(right - left).total_seconds() for left, right in zip(times, times[1:])]
+    missing = sorted(run for run in registered if not first_attempts.get(run))
+    # A pre-window run with an unknown first start can also affect the left edge.
+    complete_starts = complete and not any(not first_attempts.get(run) for run, at in runs.items() if at < end)
+    minutes = timedelta(minutes=30)
+    tick = start.replace(minute=13, second=0, microsecond=0)
+    while tick > start:
+        tick -= minutes
+    ticks = max(0, math.ceil((end - tick) / minutes) - int(tick < start))
+
+    cycles = defaultdict(set)
+    for at, event in events:
+        run = event.get("run")
+        if (event["kind"] == "cycle-start" and event.get("mode") == "live" and event.get("trigger") == "schedule"
+                and event.get("attempt") == "1" and run in starts and starts[run] <= at < end):
+            cycles[run].add(at)
+    usable = {run: next(iter(observations)) for run, observations in cycles.items() if len(observations) == 1}
+    last_cycle = max(usable.values(), default=None)
+    windows = int((end - start) // minutes)
+    occupied = {int((at - start) // minutes) for at in usable.values() if at < start + windows * minutes}
+
+    return {"startUtc": start.isoformat(), "endUtc": end.isoformat(), "inventoryComplete": complete,
+            "firstStartCoverageComplete": complete_starts, "nominalTicks": ticks,
+            "registeredRunsCreatedInWindow": len(registered), "firstStartsInWindow": len(times),
+            "registeredToTickCountRatio": len(registered) / ticks if ticks and complete else None,
+            "registeredRunsWithoutKnownFirstStart": missing,
+            "firstStartsWithoutUnambiguousLiveCycleLog": sorted(starts.keys() - usable.keys()),
+            "liveCyclesObserved": len(usable), "lastLiveCycleUtc": last_cycle.isoformat() if last_cycle else None,
+            "lastObservedLiveCycleAgeSeconds": (end - last_cycle).total_seconds() if last_cycle else None,
+            "completeHalfHourWindows": windows, "windowsWithObservedLiveCycle": len(occupied),
+            "internalGapSeconds": gaps, "gapP50Seconds": median(gaps) if gaps else None,
+            "gapP95Seconds": sorted(gaps)[math.ceil(.95 * len(gaps)) - 1] if gaps else None,
+            "gapMaxSeconds": max(gaps, default=None),
+            "leftCensoredSeconds": (times[0] - start).total_seconds() if times else None,
+            "rightCensoredSeconds": (end - times[-1]).total_seconds() if times else None,
+            "emptyWindowSeconds": (end - start).total_seconds() if not times else None}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("logs", type=Path, nargs="+", help="UTF-8 Actions logs or directories containing .log files")
+    parser.add_argument("logs", type=Path, nargs="*", help="UTF-8 Actions logs or directories containing .log files")
     parser.add_argument("--end", type=datetime.fromisoformat, default=datetime.now(timezone.utc))
     parser.add_argument("--sample", type=Path, help="Independently annotated sample JSON")
+    parser.add_argument("--schedule-inventory", type=Path, help="Exported Pages schedule runs across all revisions")
+    parser.add_argument("--start", type=datetime.fromisoformat, help="Start of the schedule observation window")
+    parser.add_argument("--inventory-complete", action="store_true", help="Assert complete pagination for the window")
     args = parser.parse_args()
     if args.end.tzinfo is None:
         parser.error("--end must include the time zone")
+    if args.schedule_inventory and (args.start is None or args.start.tzinfo is None or args.start >= args.end):
+        parser.error("--schedule-inventory requires --start before --end with both time zones")
+    if not args.logs and not args.schedule_inventory:
+        parser.error("provide logs or a schedule inventory")
     paths = [file for path in args.logs for file in (sorted(path.glob("*.log")) if path.is_dir() else [path])]
     events, malformed = read_events(paths)
     output = {"logsRead": len(paths), "malformedRecords": malformed, "end": args.end.isoformat(), "revisions": {}}
+    if args.schedule_inventory:
+        inventory = json.loads(args.schedule_inventory.read_text(encoding="utf-8-sig"))
+        output["schedule"] = schedule_inventory(inventory, events, args.start, args.end, complete=args.inventory_complete)
     for commit in sorted({event["commit"] for _, event in events}):
         rows = [(at, event) for at, event in events if event["commit"] == commit and at <= args.end]
         publications = [row for row in editions(rows) if row[1]["publicCommit"] == commit]

@@ -44,7 +44,7 @@ jobs:
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'schedule' && vars.CASARES_LIVE == 'true') ||
-      (github.event_name == 'workflow_dispatch' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
        (inputs.mode == 'demo' || (inputs.mode == 'live' && vars.CASARES_LIVE == 'true')))
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -178,6 +178,14 @@ jobs:
     outputs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Require a freshly staged artifact before deploying
+        env:
+          PAGES_ARTIFACT: ${{ needs.prepare.outputs.artifact }}
+        run: |
+          if [[ "$PAGES_ARTIFACT" != "github-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]; then
+            echo '::error::Release staging is from a different attempt. A full rerun is required.'
+            exit 1
+          fi
       - uses: actions/deploy-pages@v4
         id: deployment
         with:
@@ -210,6 +218,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+    outputs:
+      receipt: ${{ steps.smoke.outputs.receipt }}
     steps:
       # Use the workflow's verifier even when preparation falls back to an earlier green CI.
       - uses: actions/checkout@v6
@@ -230,15 +240,50 @@ jobs:
           tar -xf .preview/pages-artifact/artifact.tar -C .preview/candidate
       - run: npm install --ignore-scripts --omit=optional --no-package-lock
       - name: Read the published edition in Chromium and compare sealed resources
+        id: smoke
         run: |
           test -n "$CASARES_PUBLIC_URL"
+          test "$PAGES_ARTIFACT" = "github-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           node tests/browser.mjs
+          printf 'receipt=%s:%s:%s:%s\n' "$PAGES_ARTIFACT" "$VERIFIED_COMMIT" "$PUBLIC_DIGEST" "$CASARES_MANIFEST_SHA" >> "$GITHUB_OUTPUT"
         env:
           CASARES_BROWSER_CHANNEL: chrome
           CASARES_SMOKE_ONLY: '1'
           CASARES_LIVE_DIST: .preview/candidate
           CASARES_MANIFEST_SHA: ${{ needs.prepare.outputs.manifest }}
           CASARES_PUBLIC_URL: ${{ needs.deploy.outputs.url }}
+          PAGES_ARTIFACT: ${{ needs.prepare.outputs.artifact }}
+          VERIFIED_COMMIT: ${{ needs.prepare.outputs.commit }}
+          PUBLIC_DIGEST: ${{ needs.prepare.outputs.digest }}
+
+  finalize-release:
+    needs: [prepare, deploy, public-smoke]
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: write
+    steps:
+      # The workflow and its finalizer advance together, even with an older green build revision.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Confirm the observed release in the durable checkpoint
+        env:
+          VERIFIED_COMMIT: ${{ needs.prepare.outputs.commit }}
+          PUBLIC_DIGEST: ${{ needs.prepare.outputs.digest }}
+          MANIFEST_SHA: ${{ needs.prepare.outputs.manifest }}
+          SMOKE_RECEIPT: ${{ needs.public-smoke.outputs.receipt }}
+        run: |
+          python scripts/production.py confirm-release --commit "$VERIFIED_COMMIT" --digest "$PUBLIC_DIGEST" \
+            --manifest-sha256 "$MANIFEST_SHA" --smoke-receipt "$SMOKE_RECEIPT"
 
   attention:
     needs: prepare
