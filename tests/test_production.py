@@ -224,14 +224,19 @@ class ProductionTests(unittest.TestCase):
         state["collectors"]["ruta5"] = {"articles": [], "status": "invalid", "lastSuccess": None,
                                        "failures": 2, "lastAttempt": (NOW - timedelta(hours=3)).isoformat()}
         def request(url, **_kwargs):
-            return (404, {}, b"") if url.endswith("robots.txt") else (200, {}, b"<title>Layout changed</title>")
+            if url.endswith("robots.txt"):
+                return 404, {}, b""
+            if url == ruta["feed"]:
+                return 200, {}, b"<title>Layout changed</title>"
+            return 304, {}, b""
         next_state, artifact, alerts, lines = prepare(self.sources, self.seed, self.agenda, state, edition,
-                                                      NOW + timedelta(minutes=30), COMMIT, live=True, request=request)
+                                                      NOW + timedelta(hours=3), COMMIT, live=True, request=request)
         outcome = json.loads(next(line.partition(": ")[2] for line in lines if line.startswith("Casares outcome: ")))
         self.assertIsNone(artifact)
         self.assertEqual(outcome["publication"], "verified")
         self.assertEqual(outcome["digest"], edition["deployment"]["digest"])
         self.assertEqual(outcome["acquisition"], "degraded")
+        self.assertEqual(outcome["polledSources"], {"ruta5": "invalid", "municipalidad": "unchanged"})
         self.assertEqual(outcome["degradedSources"], ["ruta5"])
         self.assertEqual(alerts, {"ruta5"})
         self.assertEqual(next_state["edition"], edition)
