@@ -81,7 +81,7 @@ test("the built site uses two sizes of the locally attributed Casares cover", ()
   assert.deepEqual([...html.matchAll(/<img\b[^>]*\sdata-src="([^"]+)"/g)].map(match => match[1]), ["assets/cover-casares.webp"]);
   assert.match(html, /<source\b[^>]*\sdata-srcset="assets\/cover-casares-mobile\.webp"/);
   assert.doesNotMatch(html, /<img\b[^>]*\ssrc="/);
-  assert.match(html, /<figcaption>[^<]*ChatGPT[^<]*Lautaro Grondona[^<]*<\/figcaption>/);
+  assert.doesNotMatch(html, /<figcaption>/);
 });
 
 test("the edition has unique, traceable records in publication order", () => {

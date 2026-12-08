@@ -88,6 +88,8 @@ function Read-LiveOutcome($run) {
     $jobs = @((Api "repos/$repo/actions/runs/$($run.id)/attempts/$($run.run_attempt)/jobs").jobs)
     $collector = $jobs | Where-Object { $_.name -eq 'prepare' } | Select-Object -First 1
     $deploy = $jobs | Where-Object { $_.name -eq 'deploy' } | Select-Object -First 1
+    $smoke = $jobs | Where-Object { $_.name -eq 'public-smoke' } | Select-Object -First 1
+    $finalize = $jobs | Where-Object { $_.name -eq 'finalize-release' } | Select-Object -First 1
     $result.live.eventHeadSha = $run.head_sha
     $result.live.jobs = @($jobs | ForEach-Object { @{ id = $_.id; name = $_.name; conclusion = $_.conclusion; url = $_.html_url } })
     Save-Result
@@ -135,6 +137,16 @@ function Read-LiveOutcome($run) {
         throw 'The workflow did not verify an expected public edition. Inspect the portal probe and checkpoint.'
     }
     Check-Production $outcome.digest
+    if ($outcome.publication -eq 'required') {
+        if ($smoke -and $smoke.conclusion -ne 'success') {
+            Set-Phase 'public-smoke'
+            throw "The release passed the Pages byte check, but public Chromium smoke ended with $($smoke.conclusion). Inspect job $($smoke.id)."
+        }
+        if ($finalize -and $finalize.conclusion -ne 'success') {
+            Set-Phase 'confirmation'
+            throw "The release passed the Pages byte check and public smoke. Durable confirmation ended with $($finalize.conclusion). Inspect job $($finalize.id)."
+        }
+    }
     if ($result.live.acquisition -eq 'failed') {
         Set-Phase 'collection'
         throw 'General acquisition failed. Pages verification above describes the retained public edition.'
@@ -207,7 +219,7 @@ function Check-Production([string]$expectedDigest = '') {
 }
 
 function Read-ScheduledActivity($run, $collector) {
-    $activity = [ordered]@{ effectiveCommit = $null; pollsWithRequests = 0; deferredSources = 0; reason = $null }
+    $activity = [ordered]@{ effectiveCommit = $null; pollsWithRequests = 0; deferredWithRequests = 0; deferredSources = 0; reason = $null }
     try {
         $lines = @(Run gh @('run', 'view', '--repo', $repo, '--job', [string]$collector.id, '--log'))
     } catch {
@@ -240,8 +252,12 @@ function Read-ScheduledActivity($run, $collector) {
     }).Count
     $activity.deferredSources = @($records | Where-Object { $_.kind -eq 'source-deferred' -and $_.source -is [string] -and $_.source } |
         Select-Object -ExpandProperty source -Unique).Count
+    $activity.deferredWithRequests = @($records | Where-Object {
+        $_.kind -eq 'source-deferred' -and ($_.requests -is [int] -or $_.requests -is [long]) -and $_.requests -gt 0
+    }).Count
     if ($activity.pollsWithRequests -eq 0) {
-        $activity.reason = if ($activity.deferredSources) { 'Source deferrals were observed without publisher requests.' }
+        $activity.reason = if ($activity.deferredWithRequests) { 'Publisher policy requests were observed before feed deferral.' }
+            elseif ($activity.deferredSources) { 'Source deferrals were observed without publisher requests.' }
             else { 'No publisher requests were evidenced in the preparation log.' }
     }
     return $activity
