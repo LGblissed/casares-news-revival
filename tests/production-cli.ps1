@@ -105,6 +105,14 @@ function Test-Cycle($name, $publication, $health, $workflow, $failedJob, $verifi
         @{ id = 333; name = 'deploy'; conclusion = $(if ($failedJob -eq 'deploy') {'failure'} else {'skipped'}) },
         @{ id = 444; name = 'attention'; conclusion = $(if ($failedJob -eq 'attention') {'failure'} else {'skipped'}) }
     )
+    if ($failedJob -in @('public-smoke', 'finalize-release')) {
+        $state.jobs[1].conclusion = 'success'
+        $state.jobs[1].steps = @(@{ name = 'Verify public page and edition'; conclusion = 'success' })
+        $state.jobs += @(
+            @{ id = 555; name = 'public-smoke'; conclusion = $(if ($failedJob -eq 'public-smoke') {'failure'} else {'success'}) },
+            @{ id = 666; name = 'finalize-release'; conclusion = $(if ($failedJob -eq 'public-smoke') {'skipped'} else {'failure'}) }
+        )
+    }
     $outcome = @{ commit = $(if ($WrongEffectiveSha) {'b' * 40} else {$state.sha}); digest = $(if ($WrongDigest) {'d' * 64} else {$digest});
         publication = $publication; acquisition = $health; degradedSources = @('ruta5') }
     $state.log = if ($MissingOutcome) { 'fixture: the durable checkpoint could not be saved' }
@@ -135,6 +143,8 @@ Test-Cycle 'Isolated Ruta5 alert' verified degraded failure attention $true ''
 Test-Cycle 'Persistent degradation after first alert' verified degraded success none $true ''
 Test-Cycle 'General acquisition failure' verified failed failure prepare $true 'General acquisition failed'
 Test-Cycle 'Real deploy failure' required healthy failure deploy $false 'deployment or verification failed'
+Test-Cycle 'Public browser verification fails' required healthy failure public-smoke $true 'Chromium smoke ended with failure'
+Test-Cycle 'Durable confirmation fails after public verification' required healthy failure finalize-release $true 'Durable confirmation ended with failure'
 Test-Cycle 'No deploy and verification unavailable' unverified degraded failure prepare $false 'did not verify'
 Test-Cycle 'Failed preparation before outcome' unverified failed failure prepare $false 'did not supply' -MissingOutcome
 Test-Cycle 'Pages digest differs' verified degraded success none $false 'Pages served SHA' -WrongDigest

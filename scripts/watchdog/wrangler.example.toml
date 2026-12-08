@@ -1,0 +1,22 @@
+# Inert template. Do not deploy or provision without separate owner approval.
+name = "casares-news-watchdog"
+main = "worker.mjs"
+compatibility_date = "2026-12-07"
+workers_dev = false
+preview_urls = false
+[vars]
+MODE = "off"
+TOKEN_EXPIRES_AT = ""
+NOTIFICATIONS = "off"
+SLOT_ASSIST_BUDGET_APPROVED = "false"
+[[durable_objects.bindings]]
+name = "WATCHDOG"
+class_name = "Watchdog"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Watchdog"]
+# Only after exact authorization: provision once, then review MODE="slot_assist" and the budget latch.
+# Proposed early and backup observer ticks: "16,20,46,50 * * * *". No Cron Trigger declared here.
+# Notifications require a separately authorized NOTIFICATION_SINK service binding and NOTIFICATIONS="bound".
+# The sink must durably deduplicate event ID before returning its exact {"ack":"<id>"} receipt.
+# Secret GITHUB_TOKEN must be entered privately, not in source/config/logs.

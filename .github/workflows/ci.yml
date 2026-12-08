@@ -29,6 +29,7 @@ jobs:
         run: ./tests/production-cli.ps1
       - run: python edition.py build --state .cache/demo-only.json
       - run: node tests/site.test.mjs
+      - run: node --test tests/watchdog.test.mjs
       - run: python -m pip install -r tests/requirements.txt
       - run: python tests/rdf_roundtrip.py
       - run: npm install --ignore-scripts --omit=optional --no-package-lock
@@ -40,6 +41,16 @@ jobs:
         env:
           CASARES_DOWNLOADS: .preview/screenshots/downloads
       - run: python scripts/package_release.py
+      - name: Verify the sealed bundle in Chrome over loopback
+        if: github.event_name == 'pull_request'
+        env:
+          CASARES_BROWSER_CHANNEL: chrome
+          CASARES_SMOKE_ONLY: '1'
+          CASARES_LIVE_DIST: .preview/release/public
+        run: |
+          manifest=$(python -c 'from pathlib import Path; from scripts.release_integrity import sha256; print(sha256(Path(".preview/release/public/release-manifest.json").read_bytes()))')
+          [[ "$manifest" =~ ^[0-9a-f]{64}$ ]]
+          CASARES_MANIFEST_SHA="$manifest" node tests/browser.mjs
       - uses: actions/upload-artifact@v6
         with:
           name: casares-news-demo

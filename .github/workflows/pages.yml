@@ -1,5 +1,5 @@
 name: Refresh Casares News
-run-name: Casares News (${{ inputs.mode || github.event_name }})
+run-name: Casares News (${{ inputs.mode || github.event_name }})${{ inputs.watchdog_id && format(' [watchdog:{0}]', inputs.watchdog_id) || '' }}
 
 on:
   schedule:
@@ -11,10 +11,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Check candidate feeds or publish from verified main
+        description: Build an offline check or publish from verified main
         type: choice
         options: [check, demo, live]
         default: check
+      watchdog_id:
+        description: Correlation ID for independently authorized recovery
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -35,7 +39,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.14'
-      - run: python edition.py refresh --authorized --state .cache/check.json
+      - run: python edition.py build --state .cache/check.json
 
   prepare:
     if: >-
@@ -44,7 +48,7 @@ jobs:
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'schedule' && vars.CASARES_LIVE == 'true') ||
-      (github.event_name == 'workflow_dispatch' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
        (inputs.mode == 'demo' || (inputs.mode == 'live' && vars.CASARES_LIVE == 'true')))
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -55,6 +59,7 @@ jobs:
       commit: ${{ steps.revision.outputs.commit }}
       publish: ${{ steps.edition.outputs.publish }}
       digest: ${{ steps.edition.outputs.digest }}
+      checkpoint: ${{ steps.edition.outputs.checkpoint }}
       manifest: ${{ steps.package.outputs.manifest }}
       artifact: ${{ steps.package.outputs.artifact }}
       alert: ${{ steps.edition.outputs.alert }}
@@ -72,6 +77,10 @@ jobs:
           fi
           IFS=$'\t' read -r sha run attempt <<< "$row"
           [[ "$sha" =~ ^[0-9a-f]{40}$ && "$run" =~ ^[0-9]+$ && "$attempt" =~ ^[0-9]+$ ]]
+          if [[ "$sha" != "$GITHUB_WORKFLOW_SHA" ]]; then
+            echo 'Waiting for successful main CI on this workflow revision.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           printf 'commit=%s\nrun=%s\nattempt=%s\n' "$sha" "$run" "$attempt" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
         if: steps.revision.outputs.commit != ''
@@ -96,10 +105,6 @@ jobs:
           EVENT_HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           MODE: ${{ (inputs.mode == 'live' || github.event_name == 'schedule') && 'live' || 'code' }}
         run: |
-          if [[ ! -f scripts/release_integrity.py ]]; then
-            echo "Waiting for successful CI on a revision that supports sealed releases." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           python scripts/production.py "$MODE" --commit "$VERIFIED_COMMIT"
       - name: Seal the candidate and register its expected manifest
         if: steps.edition.outputs.publish == 'true'
@@ -178,6 +183,14 @@ jobs:
     outputs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Require a freshly staged artifact before deploying
+        env:
+          PAGES_ARTIFACT: ${{ needs.prepare.outputs.artifact }}
+        run: |
+          if [[ "$PAGES_ARTIFACT" != "github-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]; then
+            echo '::error::Release staging is from a different attempt. A full rerun is required.'
+            exit 1
+          fi
       - uses: actions/deploy-pages@v4
         id: deployment
         with:
@@ -210,6 +223,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+    outputs:
+      receipt: ${{ steps.smoke.outputs.receipt }}
     steps:
       # Use the workflow's verifier even when preparation falls back to an earlier green CI.
       - uses: actions/checkout@v6
@@ -230,15 +245,53 @@ jobs:
           tar -xf .preview/pages-artifact/artifact.tar -C .preview/candidate
       - run: npm install --ignore-scripts --omit=optional --no-package-lock
       - name: Read the published edition in Chromium and compare sealed resources
+        id: smoke
         run: |
           test -n "$CASARES_PUBLIC_URL"
+          test "$PAGES_ARTIFACT" = "github-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          [[ "$CHECKPOINT" =~ ^[0-9a-f]{40}$ ]]
           node tests/browser.mjs
+          printf 'receipt=%s:%s:%s:%s:%s\n' "$PAGES_ARTIFACT" "$VERIFIED_COMMIT" "$PUBLIC_DIGEST" "$CASARES_MANIFEST_SHA" "$CHECKPOINT" >> "$GITHUB_OUTPUT"
         env:
           CASARES_BROWSER_CHANNEL: chrome
           CASARES_SMOKE_ONLY: '1'
           CASARES_LIVE_DIST: .preview/candidate
           CASARES_MANIFEST_SHA: ${{ needs.prepare.outputs.manifest }}
           CASARES_PUBLIC_URL: ${{ needs.deploy.outputs.url }}
+          PAGES_ARTIFACT: ${{ needs.prepare.outputs.artifact }}
+          VERIFIED_COMMIT: ${{ needs.prepare.outputs.commit }}
+          PUBLIC_DIGEST: ${{ needs.prepare.outputs.digest }}
+          CHECKPOINT: ${{ needs.prepare.outputs.checkpoint }}
+
+  finalize-release:
+    needs: [prepare, deploy, public-smoke]
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: write
+    steps:
+      # prepare requires green main CI for this same workflow revision.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Confirm the observed release in the durable checkpoint
+        env:
+          VERIFIED_COMMIT: ${{ needs.prepare.outputs.commit }}
+          PUBLIC_DIGEST: ${{ needs.prepare.outputs.digest }}
+          MANIFEST_SHA: ${{ needs.prepare.outputs.manifest }}
+          SMOKE_RECEIPT: ${{ needs.public-smoke.outputs.receipt }}
+          CHECKPOINT: ${{ needs.prepare.outputs.checkpoint }}
+        run: |
+          python scripts/production.py confirm-release --commit "$VERIFIED_COMMIT" --digest "$PUBLIC_DIGEST" \
+            --manifest-sha256 "$MANIFEST_SHA" --checkpoint "$CHECKPOINT" --smoke-receipt "$SMOKE_RECEIPT"
 
   attention:
     needs: prepare
