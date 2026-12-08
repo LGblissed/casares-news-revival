@@ -185,7 +185,7 @@ async function measurePage(label, options) {
   const cover = options.isMobile ? "cover-casares-mobile.webp" : "cover-casares.webp";
   assert.equal(artwork.url, new URL(`assets/${cover}`, url).href);
   assert.deepEqual([...new Set(requests.filter(path => /cover-casares(?:-mobile)?\.webp$/.test(path)))], [artwork.url]);
-  assert.match(await page.locator(".cover figcaption").textContent(), /ChatGPT.*Lautaro Grondona/u);
+  assert.equal(await page.locator(".cover figcaption").count(), 0);
   const metrics = await page.evaluate(async () => {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const nav = performance.getEntriesByType("navigation")[0];
