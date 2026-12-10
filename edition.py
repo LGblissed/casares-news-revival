@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import sys
 from tempfile import NamedTemporaryFile
 import time
@@ -79,11 +80,21 @@ ISO_TIME = re.compile(
 class SourceError(Exception):
     """A source response cannot safely update the edition."""
 
-    def __init__(self, message, status="unavailable", retry_after=None, *, progress=None):
+    def __init__(self, message, status="unavailable", retry_after=None, *, progress=None, settle_safe=False):
         super().__init__(message)
         self.status = status
         self.retry_after = retry_after
         self.progress = progress or {}
+        self.settle_safe = settle_safe
+
+
+class PublisherDeferred(Exception):
+    """A publisher request was deferred before sending, with optional safe local progress."""
+
+    def __init__(self, due, reason="origin-pacing"):
+        self.due = due
+        self.reason = reason
+        self.progress = {}
 
 
 def read_json(path):
@@ -552,7 +563,7 @@ def ruta5_listing(body, source, seen):
     return links
 
 
-def parse_ruta5(body, source, now, previous, request, robots, observations, *, seen=None):
+def parse_ruta5(body, source, now, previous, request, robots, observations, *, seen=None, detail_budget=RUTA5_DETAIL_BUDGET):
     known_urls = list(previous.get("observations", {}))
     known_urls.extend(item["url"] for item in previous.get("articles", []) if item["via"] != item["url"])
     known = {key: url for url in known_urls if (key := ruta5_id(url))}
@@ -597,7 +608,7 @@ def parse_ruta5(body, source, now, previous, request, robots, observations, *, s
     last_error = None
     usable = 0
     requested = 0
-    for key, candidate in list(pending.items())[:RUTA5_DETAIL_BUDGET]:
+    for key, candidate in list(pending.items())[:detail_budget]:
         url = candidate["url"]
         del pending[key]
         requested += 1
@@ -616,6 +627,12 @@ def parse_ruta5(body, source, now, previous, request, robots, observations, *, s
                 reviewed.add(url)
             else:
                 pending[key] = candidate
+        except PublisherDeferred:
+            if detail_budget == 1:
+                raise
+            pending[key] = candidate
+            requested -= 1
+            break
         except SourceError as error:
             pending[key] = candidate
             last_error = error
@@ -643,17 +660,21 @@ def review_observations(source, previous, now, recheck):
             for url, entry in cached.items() if current_article(entry["article"], source, now)}
 
 
-def enrich_observations(source, observations, robots, request, now, retry_after):
+def eligible_details(source, observations):
+    return [entry for entry in observations.values()
+            if entry["decision"]["verdict"] == "uncertain" and not entry.get("detailsChecked")
+            and entry["article"]["via"] == source["feed"]
+            and entry["detailAttempts"] < DETAIL_ATTEMPTS]
+
+
+def enrich_observations(source, observations, robots, request, now, retry_after, *, restricted=False):
     budget = min(3, source.get("detailBudget", 0))
     if retry_after and datetime.fromisoformat(retry_after) > now:
         return 0, retry_after
     if not budget:
         return 0, None
-    candidates = sorted((entry for entry in observations.values()
-                         if entry["decision"]["verdict"] == "uncertain" and not entry.get("detailsChecked")
-                         and entry["article"]["via"] == source["feed"]
-                         and entry["detailAttempts"] < DETAIL_ATTEMPTS),
-                        key=lambda entry: sort_time(entry["article"]["published"]), reverse=True)
+    candidates = sorted(eligible_details(source, observations),
+                        key=lambda entry: sort_time(entry["article"]["published"]), reverse=not restricted)
     used = 0
     for entry in candidates:
         item = entry["article"]
@@ -672,6 +693,11 @@ def enrich_observations(source, observations, robots, request, now, retry_after)
             entry["decision"] = decision
             entry["detailsChecked"] = True
             entry["detailStatus"] = "read"
+        except PublisherDeferred:
+            entry["detailAttempts"] -= 1
+            if restricted:
+                raise
+            return used - 1, None
         except SourceError as error:
             entry["detailStatus"] = error.status
             if error.retry_after:
@@ -743,19 +769,37 @@ def parse_events(body, source, now):
 class SameOriginRedirect(HTTPRedirectHandler):
     max_redirections = 3
 
+    def __init__(self, *, single_request=False):
+        self.single_request = single_request
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         original, target = urlsplit(req.full_url), urlsplit(newurl)
+        retry_after = header_retry_after(headers, strict=self.single_request)
+        if (target.scheme == original.scheme == "https" and target.netloc == original.netloc
+                and target.path.startswith("/suspended.page/")):
+            if fp is not None:
+                fp.close()
+            raise SourceError(f"publisher hosting suspension page (HTTP {code} redirect)",
+                              retry_after=retry_after, settle_safe=True)
         if (target.scheme != "https" or target.netloc != original.netloc
                 or (target.path, target.query) != (original.path, original.query)):
-            raise SourceError("redirect requires reviewing the feed configuration")
+            if fp is not None:
+                fp.close()
+            raise SourceError("redirect requires reviewing the feed configuration",
+                              retry_after=retry_after, settle_safe=True)
+        if self.single_request:
+            if fp is not None:
+                fp.close()
+            raise SourceError("publisher redirect was stopped by the single-request policy",
+                              retry_after=retry_after, settle_safe=True)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(url, headers=None, limit=LIMIT, *, method="GET"):
-    opener = build_opener(SameOriginRedirect())
+def fetch(url, headers=None, limit=LIMIT, *, method="GET", single_request=False):
+    opener = build_opener(SameOriginRedirect(single_request=single_request))
     request = Request(url, method=method,
                       headers={"User-Agent": AGENT, "Accept-Encoding": "identity", **(headers or {})})
-    for attempt in range(2):
+    for attempt in range(1 if single_request else 2):
         delay = 1
         try:
             deadline = time.monotonic() + 12
@@ -764,6 +808,8 @@ def fetch(url, headers=None, limit=LIMIT, *, method="GET"):
                 while True:
                     block = response.read1(65536)
                     if not block:
+                        if single_request and (getattr(response, "length", 0) or 0) > 0:
+                            raise SourceError("response ended before its declared length")
                         return response.status, response.headers, bytes(chunks)
                     chunks.extend(block)
                     if len(chunks) > limit or time.monotonic() >= deadline:
@@ -774,33 +820,43 @@ def fetch(url, headers=None, limit=LIMIT, *, method="GET"):
                 if status in {304, 404, 410}:
                     return status, error.headers, b""
                 retry_after = error.headers.get("Retry-After")
-            if status not in {429, 500, 502, 503, 504} or retry_after not in {None, "0", "1", "2"}:
-                retry_at = retry_time(retry_after)
+            if single_request or status not in {429, 500, 502, 503, 504} or retry_after not in {None, "0", "1", "2"}:
+                retry_at = header_retry_after(error.headers, strict=single_request)
                 raise SourceError(f"HTTP {status}", "blocked" if status in {401, 403, 451} else "unavailable",
-                                  retry_at) from error
+                                  retry_at, settle_safe=True) from error
             failure = f"HTTP {status}"
             if retry_after is not None:
                 delay = int(retry_after)
         except (URLError, OSError, HTTPException) as error:
+            if single_request and isinstance(getattr(error, "reason", error), socket.gaierror):
+                raise SourceError("publisher DNS resolution failed", settle_safe=True) from error
             failure = type(error).__name__
         except ValueError as error:
             raise SourceError("malformed HTTP response or redirect", "invalid") from error
-        if attempt == 0:
+        if not single_request and attempt == 0:
             time.sleep(delay)
     raise SourceError(failure)
 
 
-def retry_time(value):
+def retry_time(value, *, now=None, strict=False):
     if not value:
         return None
-    now = datetime.now(UTC)
+    now = now or datetime.now(UTC)
     try:
         until = now + timedelta(seconds=int(value)) if value.isascii() and value.isdecimal() else parsedate_to_datetime(value)
         return (until if until.tzinfo else until.replace(tzinfo=UTC)).astimezone(UTC).isoformat()
     except OverflowError:
         return datetime.max.replace(tzinfo=UTC).isoformat()
     except (ValueError, TypeError):
-        return None
+        return datetime.max.replace(tzinfo=UTC).isoformat() if strict else None
+
+
+def header_retry_after(headers, *, now=None, strict=False):
+    values = headers.get_all("Retry-After", []) if hasattr(headers, "get_all") else (
+        [headers["Retry-After"]] if "Retry-After" in headers else [])
+    if strict and values and (len(values) != 1 or not values[0]):
+        return datetime.max.replace(tzinfo=UTC).isoformat()
+    return retry_time(values[0], now=now, strict=strict) if values else None
 
 
 def robots_allows(body, url):
@@ -875,7 +931,7 @@ def response_validators(headers):
             if key in headers and len(headers[key]) <= 512 and not re.search(r"[\r\n]", headers[key])}
 
 
-def recovery_feed(source, previous, now, robots, request, observations, seen):
+def recovery_feed(source, previous, now, robots, request, observations, seen, *, required=False):
     url = source["recoveryFeed"]
     old = previous.get("recovery", {})
     if old.get("url") != url:
@@ -899,6 +955,10 @@ def recovery_feed(source, previous, now, robots, request, observations, seen):
             validators = response_validators(headers)
         elif status != 304 or not validators or not old.get("lastSuccess"):
             raise SourceError(f"recovery feed returned HTTP {status}")
+    except PublisherDeferred:
+        if required:
+            raise
+        return old or {"url": url, "status": "deferred"}, None
     except SourceError as error:
         return {**state, "status": error.status, "error": str(error)}, error.retry_after
     state.pop("error", None)
@@ -906,7 +966,30 @@ def recovery_feed(source, previous, now, robots, request, observations, seen):
             "policy": collector_policy(source), "validators": validators}, None
 
 
-def refresh_source(source, previous, now, request=fetch, *, seen=None):
+PUBLISHER_LANES = ("main", "recovery", "details")
+
+
+def publisher_lane(source, previous, now, robots, observations):
+    eligible = {"main"}
+    recovery = source.get("recoveryFeed")
+    if recovery and urlsplit(recovery).netloc == urlsplit(source["feed"]).netloc and urlsplit(recovery).scheme == "https":
+        old = previous.get("recovery", {})
+        last = old.get("lastAttempt") if old.get("url") == recovery else None
+        if robots_allows(robots, recovery) and (not last or now - datetime.fromisoformat(last) >= timedelta(days=1)):
+            eligible.add("recovery")
+    retry = previous.get("detailRetryAfter")
+    if not retry or now >= datetime.fromisoformat(retry):
+        if (source.get("format") == "ruta5-section" and previous.get("sectionPending")) or (
+                source.get("detailBudget") and any(
+                    robots_allows(robots, canonical_url(entry["article"]["url"], source))
+                    for entry in eligible_details(source, observations))):
+            eligible.add("details")
+    last = previous.get("publisherLane")
+    start = PUBLISHER_LANES.index(last) + 1 if last in PUBLISHER_LANES else 0
+    return next(lane for lane in (PUBLISHER_LANES[start:] + PUBLISHER_LANES[:start]) if lane in eligible)
+
+
+def refresh_source(source, previous, now, request=fetch, *, seen=None, publisher_delay=None):
     origin, feed = urlsplit(source["url"]), urlsplit(source["feed"])
     if (origin.scheme != "https" or feed.scheme != "https" or not origin.hostname
             or feed.netloc != origin.hostname):
@@ -920,8 +1003,9 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None):
     needs_robots_rules = ruta5 or bool(source.get("detailBudget")) or bool(source.get("recoveryFeed"))
     robots = previous.get("robotsRules", "").encode() if same_feed else b""
     robots_checked = previous.get("robotsChecked") if same_feed else None
-    if (not robots_checked or (needs_robots_rules and "robotsRules" not in previous)
-            or now - datetime.fromisoformat(robots_checked) >= timedelta(minutes=source.get("robotsMinutes", 0))):
+    robots_due = (not robots_checked or (needs_robots_rules and "robotsRules" not in previous)
+                  or now - datetime.fromisoformat(robots_checked) >= timedelta(minutes=source.get("robotsMinutes", 0)))
+    if robots_due:
         try:
             status, _, body = request(urljoin(source["url"], "/robots.txt"), limit=256_000)
         except SourceError as error:
@@ -929,12 +1013,14 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None):
         if status == 200:
             if body.lstrip().startswith(b"<"):
                 raise SourceError("invalid robots response", "invalid")
-            if not robots_allows(body, source["feed"]):
-                raise SourceError("feed access disallowed by robots.txt", "blocked")
         elif status not in {404, 410}:
             raise SourceError(f"robots returned HTTP {status}")
         robots_checked = checked
         robots = body if status == 200 else b""
+    if not robots_allows(robots, source["feed"]):
+        raise SourceError("feed access disallowed by robots.txt", "blocked", progress={
+            "feed": source["feed"], "robotsChecked": robots_checked,
+            "robotsRules": robots.decode("utf-8-sig", errors="replace")})
     calendar = source.get("format") in {"events-html", "sicc-cards"}
     if ruta5:
         current_context = isinstance(previous.get("sectionPending"), list)
@@ -944,25 +1030,40 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None):
     validators = previous.get("validators", {}) if same_feed and previous.get("policy") == policy and current_context else {}
     headers = {"Accept": "text/html" if calendar or ruta5 else "application/rss+xml, application/atom+xml, application/xml, text/xml",
                **validators}
-    try:
-        status, response, body = request(source["feed"], headers=headers)
-    except SourceError as error:
-        raise SourceError(f"feed request: {error}", error.status, error.retry_after) from error
-    cached_response = (status == 304 and same_feed and current_context and previous.get("lastSuccess")
-                       and (validators or (not ruta5 and recheck and previous.get("validators"))))
-    if cached_response and not contextual and not ruta5:
-        result = {**previous, "lastSuccess": checked, "status": "unchanged", "robotsChecked": robots_checked}
-        return result
-    if status != 200 and not cached_response:
-        raise SourceError(f"feed returned HTTP {status}", "blocked" if status == 410 else "unavailable")
-    section_state = {}
     observations = review_observations(source, previous, now, recheck) if contextual else {}
+    restricted = publisher_delay is not None and publisher_delay(source) != 0
+    lane = "main"
+    if restricted and same_feed and not robots_due and previous.get("policy") == policy and current_context and previous.get("lastSuccess"):
+        lane = publisher_lane(source, previous, now, robots, observations)
+    auxiliary = lane != "main"
+    if auxiliary:
+        cached_response = True
+    else:
+        try:
+            status, response, body = request(source["feed"], headers=headers)
+        except PublisherDeferred as error:
+            error.progress = {"feed": source["feed"], "robotsChecked": robots_checked,
+                              "robotsRules": robots.decode("utf-8-sig", errors="replace"),
+                              "validators": previous.get("validators", {}) if same_feed else {}}
+            raise
+        except SourceError as error:
+            raise SourceError(f"feed request: {error}", error.status, error.retry_after) from error
+        cached_response = (status == 304 and same_feed and current_context and previous.get("lastSuccess")
+                           and (validators or (not ruta5 and recheck and previous.get("validators"))))
+        if status != 200 and not cached_response:
+            raise SourceError(f"feed returned HTTP {status}", "blocked" if status == 410 else "unavailable")
+    if cached_response and not contextual and not ruta5:
+        result = {**previous, "lastSuccess": checked, "status": "unchanged", "robotsChecked": robots_checked,
+                  "robotsRules": robots.decode("utf-8-sig", errors="replace")}
+        return result
+    section_state = {"detailRetryAfter": previous.get("detailRetryAfter")} if restricted else {}
     if ruta5:
         # A context revision reopens the old listing, including its rejected URLs.
         try:
             section_state, partial = parse_ruta5(None if cached_response else body, source, now,
                                                 {} if recheck or not same_feed else previous,
-                                                request, robots, observations, seen=seen)
+                                                request, robots, observations, seen=seen,
+                                                detail_budget=(int(lane == "details") if restricted else RUTA5_DETAIL_BUDGET))
         except SourceError as error:
             if error.progress:
                 error.progress.update(feed=source["feed"], policy=policy, robotsChecked=robots_checked,
@@ -982,18 +1083,23 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None):
         incoming = parse_feed(body, source, now, selection, observations if contextual else None, seen=seen)
         section_state = {"selection": selection, "feedContext": FEED_CONTEXT_VERSION}
         partial = False
-    if needs_robots_rules:
-        section_state["robotsRules"] = robots.decode("utf-8-sig", errors="replace")
+    section_state["robotsRules"] = robots.decode("utf-8-sig", errors="replace")
     if contextual:
         retry_after = None
-        if source.get("recoveryFeed") and not ruta5 and not calendar:
-            recovery, retry_after = recovery_feed(source, previous, now, robots, request, observations, seen)
+        if source.get("recoveryFeed") and not ruta5 and not calendar and (not restricted or lane == "recovery"):
+            recovery, retry_after = recovery_feed(source, previous, now, robots, request, observations, seen,
+                                                   required=auxiliary)
             section_state["recovery"] = recovery
             section_state["retryAfter"] = retry_after
+            if auxiliary and recovery["status"] not in {"ok", "unchanged"}:
+                partial = True
         newest = ordered(entry["article"] for entry in observations.values())[:OBSERVATION_LIMIT]
         observations = {item["url"]: observations[item["url"]] for item in newest}
-        details, detail_retry = (0, None) if ruta5 else enrich_observations(
-            source, observations, robots, request, now, retry_after or previous.get("detailRetryAfter"))
+        details, detail_retry = 0, previous.get("detailRetryAfter") if restricted else None
+        if not ruta5 and (not restricted or lane == "details"):
+            details, detail_retry = enrich_observations(
+                source, observations, robots, request, now, retry_after or previous.get("detailRetryAfter"),
+                restricted=restricted)
         incoming = [record for entry in observations.values() if (record := selected_record(entry))]
         section_state.update(observations=observations, detailRequests=details, contextRechecked=recheck,
                              detailRetryAfter=detail_retry)
@@ -1035,7 +1141,7 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None):
         "feed": source["feed"],
         "robotsChecked": robots_checked,
         "status": "partial" if partial else "ok" if changed else "unchanged",
-        "lastSuccess": checked,
+        "lastSuccess": previous["lastSuccess"] if auxiliary else checked,
         "validators": validators if cached_response else {header: response[key] for header, key in
                        [("If-None-Match", "ETag"), ("If-Modified-Since", "Last-Modified")]
                        if not partial and not section_state.get("sectionQueueOverflow")
@@ -1048,7 +1154,8 @@ def ordered(articles):
     return sorted(articles, key=lambda item: (sort_time(item["published"]), item["id"]), reverse=True)
 
 
-def collect(sources, previous, now, request=fetch, *, scheduled=False, clock=None, wait=time.sleep, observe=None):
+def collect(sources, previous, now, request=fetch, *, scheduled=False, clock=None, wait=time.sleep, observe=None,
+            publisher_delay=None):
     def worker(source):
         prior = previous[source["id"]]
         if not source.get("feed"):
@@ -1056,11 +1163,11 @@ def collect(sources, previous, now, request=fetch, *, scheduled=False, clock=Non
         attempted_at = clock() if clock else now
         same_feed = prior.get("feed", source["feed"]) == source["feed"]
 
-        def deferred(reason, due):
+        def deferred(reason, due, progress=None, requests=0):
             if observe:
                 observe("source-deferred", source=source["id"], reason=reason, due=due,
-                        at=attempted_at.isoformat())
-            return prior
+                        at=attempted_at.isoformat(), requests=requests)
+            return {**prior, **progress} if progress else prior
 
         # A policy edit cannot shorten a publisher's Retry-After or its request interval.
         if same_feed and prior.get("retryAfter") and attempted_at < datetime.fromisoformat(prior["retryAfter"]):
@@ -1087,19 +1194,31 @@ def collect(sources, previous, now, request=fetch, *, scheduled=False, clock=Non
         started = time.monotonic()
         seen = set() if observe else None
         last_feed = None
+        lane = None
 
         def measured(url, **kwargs):
-            nonlocal last_feed
-            if url == source["feed"]:
+            nonlocal last_feed, lane
+            is_feed = url == source["feed"]
+            request_lane = "main" if is_feed else "recovery" if url == source.get("recoveryFeed") else "details"
+            if is_feed:
                 last_feed = (clock() if clock else attempted_at).isoformat()
             metrics["requests"] += 1
             try:
                 response = request(url, **kwargs)
+            except PublisherDeferred:
+                metrics["requests"] -= 1
+                if is_feed:
+                    last_feed = None
+                raise
             except SourceError as error:
+                if urlsplit(url).path != "/robots.txt":
+                    lane = request_lane
                 status = re.match(r"HTTP (\d{3})\b", str(error))
                 key = status[1] if status else error.status
                 metrics["http"][key] = metrics["http"].get(key, 0) + 1
                 raise
+            if urlsplit(url).path != "/robots.txt":
+                lane = request_lane
             key = str(response[0])
             metrics["http"][key] = metrics["http"].get(key, 0) + 1
             metrics["bytes"] += len(response[2])
@@ -1107,16 +1226,22 @@ def collect(sources, previous, now, request=fetch, *, scheduled=False, clock=Non
 
         try:
             result = refresh_source(source, {k: v for k, v in prior.items() if k != "retryAfter"},
-                                    attempted_at, measured, seen=seen)
+                                    attempted_at, measured, seen=seen, publisher_delay=publisher_delay)
             result["failures"] = prior.get("failures", 0) + 1 if result["status"] == "partial" else 0
             if result.get("retryAfter") is None:
                 result.pop("retryAfter", None)
+        except PublisherDeferred as error:
+            return deferred(error.reason, error.due, error.progress if metrics["requests"] else None,
+                            metrics["requests"])
         except SourceError as error:
             result = {**prior, **error.progress, "status": error.status, "failures": prior.get("failures", 0) + 1}
             if error.retry_after:
                 result["retryAfter"] = error.retry_after
             metrics["error"] = str(error)
         result["lastAttempt"] = attempted_at.isoformat()
+        if lane and publisher_delay is not None and publisher_delay(source) != 0:
+            result["publisherLane"] = lane
+            metrics["publisherLane"] = lane
         if last_feed is not None:
             result["lastFeedRequest"] = last_feed
             metrics["lastFeedRequest"] = last_feed

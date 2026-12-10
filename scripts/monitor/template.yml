@@ -1,0 +1,190 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Independent Casares read-only operational checks
+Parameters:
+  WatchdogOrigin:
+    Type: String
+    AllowedPattern: 'https://[a-z0-9.-]+\.workers\.dev'
+  AlertEmail:
+    Type: String
+  ActivationUtc:
+    Type: String
+    Default: ''
+Resources:
+  Alerts:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription:
+        - Endpoint: !Ref AlertEmail
+          Protocol: email
+  AlarmTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref Alerts]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref Alerts
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+  Mirror:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: RetainRecentVerifiedBundles
+            Status: Enabled
+            Prefix: verified/
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 7
+  Monitor:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: monitor.handler
+      Runtime: python3.13
+      Timeout: 40
+      MemorySize: 128
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+        MaximumEventAgeInSeconds: 60
+      Environment:
+        Variables:
+          WATCHDOG_ORIGIN: !Ref WatchdogOrigin
+          ACTIVATION_UTC: !Ref ActivationUtc
+          MIRROR_BUCKET: !Ref Mirror
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: cloudwatch:PutMetricData
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  cloudwatch:namespace: CasaresNews
+            - Effect: Allow
+              Action: [s3:GetObject, s3:PutObject]
+              Resource: !Sub '${Mirror.Arn}/verified/lkg.zip'
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt Mirror.Arn
+      Events:
+        Tick:
+          Type: Schedule
+          Properties:
+            Schedule: rate(5 minutes)
+            RetryPolicy:
+              MaximumRetryAttempts: 0
+              MaximumEventAgeInSeconds: 60
+  Collection:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: CasaresNews
+      MetricName: CollectionHealthy
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Statistic: Maximum
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alerts]
+      OKActions: [!Ref Alerts]
+  Controller:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: CasaresNews
+      MetricName: ControllerHealthy
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Statistic: Maximum
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alerts]
+      OKActions: [!Ref Alerts]
+  PublicRelease:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: CasaresNews
+      MetricName: ReleaseHealthy
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Statistic: Maximum
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alerts]
+      OKActions: [!Ref Alerts]
+  DisasterCopy:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: CasaresNews
+      MetricName: MirrorHealthy
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Statistic: Maximum
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alerts]
+      OKActions: [!Ref Alerts]
+  CadenceCoverage:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: CasaresNews
+      MetricName: SlotCoverage
+      Period: 300
+      EvaluationPeriods: 3
+      Statistic: Minimum
+      Threshold: 0.99
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+      OKActions: [!Ref Alerts]
+  CadenceP95:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: CasaresNews
+      MetricName: p95Minutes
+      Period: 300
+      EvaluationPeriods: 3
+      Statistic: Maximum
+      Threshold: 35
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+      OKActions: [!Ref Alerts]
+  CadenceP99:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: CasaresNews
+      MetricName: p99Minutes
+      Period: 300
+      EvaluationPeriods: 3
+      Statistic: Maximum
+      Threshold: 45
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+      OKActions: [!Ref Alerts]
