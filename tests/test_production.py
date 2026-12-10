@@ -101,7 +101,8 @@ class ProductionTests(unittest.TestCase):
         state, edition, _, _ = self.cycle(NOW, {}, self.baseline)
         digest = edition["deployment"]["digest"]
         last_verified = {"commit": "e" * 40, "digest": "e" * 64}
-        pending = {"commit": COMMIT, "digest": digest, "manifestSha256": "c" * 64}
+        pending = {"commit": COMMIT, "digest": digest, "manifestSha256": "c" * 64, "checkpoint": "f" * 40,
+                   "run": "40", "attempt": "1"}
         state.update(lastVerifiedPublication=last_verified, pendingRelease=pending)
         for error, expected_probe, expected_publication in (
             (ValueError("old index.html with new news.json"), "mismatch", "required"),
@@ -135,9 +136,9 @@ class ProductionTests(unittest.TestCase):
         outcome = next(json.loads(line.removeprefix("Casares outcome: ")) for line in lines
                        if line.startswith("Casares outcome: "))
         self.assertIsNone(candidate)
-        self.assertNotIn("pendingRelease", verified)
+        self.assertEqual(verified["pendingRelease"], retained["pendingRelease"])
         self.assertEqual(outcome["publication"], "verified")
-        self.assertEqual(outcome["artifactVerification"], "confirmed")
+        self.assertEqual(outcome["artifactVerification"], "observed")
 
     def test_acquisition_fallback_category_preserves_the_curated_topic(self):
         source = next(source for source in self.sources if source["id"] == "casares-multimedios")
@@ -224,14 +225,19 @@ class ProductionTests(unittest.TestCase):
         state["collectors"]["ruta5"] = {"articles": [], "status": "invalid", "lastSuccess": None,
                                        "failures": 2, "lastAttempt": (NOW - timedelta(hours=3)).isoformat()}
         def request(url, **_kwargs):
-            return (404, {}, b"") if url.endswith("robots.txt") else (200, {}, b"<title>Layout changed</title>")
+            if url.endswith("robots.txt"):
+                return 404, {}, b""
+            if url == ruta["feed"]:
+                return 200, {}, b"<title>Layout changed</title>"
+            return 304, {}, b""
         next_state, artifact, alerts, lines = prepare(self.sources, self.seed, self.agenda, state, edition,
-                                                      NOW + timedelta(minutes=30), COMMIT, live=True, request=request)
+                                                      NOW + timedelta(hours=3), COMMIT, live=True, request=request)
         outcome = json.loads(next(line.partition(": ")[2] for line in lines if line.startswith("Casares outcome: ")))
         self.assertIsNone(artifact)
         self.assertEqual(outcome["publication"], "verified")
         self.assertEqual(outcome["digest"], edition["deployment"]["digest"])
         self.assertEqual(outcome["acquisition"], "degraded")
+        self.assertEqual(outcome["polledSources"], {"ruta5": "invalid", "municipalidad": "unchanged"})
         self.assertEqual(outcome["degradedSources"], ["ruta5"])
         self.assertEqual(alerts, {"ruta5"})
         self.assertEqual(next_state["edition"], edition)
@@ -268,14 +274,18 @@ class ProductionTests(unittest.TestCase):
             path.parent.rmdir()
 
     def test_checkpoint_concurrent_write_conflict_has_no_forced_retry(self):
+        parent, child = "1" * 40, "2" * 40
         rejection = subprocess.CalledProcessError(1, "fixture push", stderr=b"non-fast-forward")
-        with patch.object(production, "git", side_effect=["blob", "tree", "new", rejection]) as git:
+        with patch.object(production, "git", side_effect=["blob", "health", "", "tree", child, rejection]) as git:
             with self.assertRaises(subprocess.CalledProcessError):
-                production.save_checkpoint("previous", {"version": 1})
+                production.save_checkpoint(parent, {"version": 1})
             calls = [call.args for call in git.call_args_list]
-            self.assertIn("-p", calls[2])
-            self.assertIn("previous", calls[2])
-            self.assertEqual(calls[3], ("-c", "push.followTags=false", "push", "origin", "new:" + production.STATE_REF))
+            self.assertIn("-p", calls[4])
+            self.assertIn(parent, calls[4])
+            self.assertEqual(calls[5][-3:], ("push", "origin", child + ":" + production.STATE_REF))
+            self.assertIn("core.hooksPath=", calls[5][3])
+            env = git.call_args.kwargs["env"]
+            self.assertEqual((env["CASARES_STATE_PARENT"], env["CASARES_STATE_CHILD"]), (parent, child))
 
     def test_public_probe_requires_verified_content_not_just_matching_identity(self):
         _, edition, _, _ = self.cycle(NOW, {}, self.baseline)

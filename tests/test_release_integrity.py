@@ -102,10 +102,11 @@ class ReleaseIntegrityTest(TestCase):
 
     def test_reconcile_lost_confirmation_only_after_an_exact_read(self):
         manifest = "c" * 64
-        pending = {"commit": COMMIT, "digest": DIGEST, "manifestSha256": manifest, "checkpoint": PARENT}
+        pending = {"commit": COMMIT, "digest": DIGEST, "manifestSha256": manifest, "checkpoint": PARENT,
+                   "run": "30", "attempt": "1"}
         old = {"commit": "d" * 40, "digest": "d" * 64}
         saved = {"pendingRelease": pending, "lastVerifiedPublication": old}
-        current = {"deployment": {"commit": COMMIT, "digest": DIGEST}}
+        current = {"deployment": {"commit": COMMIT, "digest": DIGEST, "publishedAt": "2026-12-07T23:13:24Z"}}
         observe = mock.Mock()
         with mock.patch.object(production, "verify_public_bundle", side_effect=ValueError("mixed assets")):
             preserved, _, probe = production.reconcile_release(saved, current, observe)
@@ -114,12 +115,10 @@ class ReleaseIntegrityTest(TestCase):
         self.assertIn("pendingRelease", preserved)
         with mock.patch.object(production, "verify_public_bundle", return_value=current) as verify:
             confirmed, _, probe = production.reconcile_release(saved, current, observe)
-        self.assertEqual(probe, "confirmed")
+        self.assertEqual(probe, "observed")
         verify.assert_called_once_with(COMMIT, DIGEST, manifest)
-        self.assertFalse("pendingRelease" in confirmed)
-        self.assertEqual(confirmed["lastVerifiedPublication"], current["deployment"])
-        self.assertEqual(confirmed["edition"], current)
-        self.assertEqual(confirmed["confirmedRelease"]["manifestSha256"], manifest)
+        self.assertEqual(confirmed, saved)
+        self.assertNotIn("confirmedRelease", confirmed)
         self.assertIn("pendingRelease", saved)
 
     def test_exact_package_contains_expected_members_and_stable_zip_metadata(self):
