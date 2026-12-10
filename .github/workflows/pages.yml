@@ -287,7 +287,9 @@ jobs:
 
   finalize-release:
     needs: [prepare, public-smoke]
-    if: github.ref == 'refs/heads/main' && needs.public-smoke.result == 'success'
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.prepare.result == 'success' && needs.public-smoke.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     permissions:

@@ -94,6 +94,34 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(pages_recovery.deployment_outcome(NEW), "unknown")
                 self.assertEqual(api.call_count, 2)
 
+    def test_resumes_verified_recheck_with_skipped_finalization(self):
+        pending = {**NEW, "purpose": "recheck"}
+        legacy = {**OLD, "backupSha256": None}
+        state = {"confirmedRelease": legacy, "pendingRelease": pending}
+        jobs = [
+            dict(run_id=42, name="deploy", status="completed", conclusion="skipped"),
+            dict(run_id=42, name="public-smoke", status="completed", conclusion="success",
+                 steps=[{"name": pages_recovery.PUBLIC_SMOKE, "conclusion": "success"}]),
+            dict(run_id=42, name="finalize-release", status="completed", conclusion="skipped"),
+        ]
+        environment = {"GITHUB_REPOSITORY": "LGblissed/casares-news-revival", "GH_TOKEN": "fixture"}
+        with patch.dict(pages_recovery.os.environ, environment), patch.object(pages_recovery, "github") as api:
+            api.return_value = json.dumps({"total_count": len(jobs), "jobs": jobs})
+            self.assertEqual(pages_recovery.deployment_outcome(pending), "recheck-verified")
+            api.assert_called_once_with("repos/LGblissed/casares-news-revival/actions/runs/42/attempts/1/jobs?per_page=100")
+            self.assertEqual(pages_recovery.deployment_outcome(NEW), "never")
+            self.assertEqual(self.plan(state, "observed", "recheck-verified"), "recheck")
+            self.assertEqual(self.plan(state, "mismatch", "recheck-verified"), "hold")
+
+            for index, conclusion in ((1, "failure"), (2, "cancelled"), (2, "success")):
+                with self.subTest(job=jobs[index]["name"], conclusion=conclusion):
+                    changed = [dict(job) for job in jobs]
+                    changed[index]["conclusion"] = conclusion
+                    api.return_value = json.dumps({"total_count": len(changed), "jobs": changed})
+                    outcome = pages_recovery.deployment_outcome(pending)
+                    self.assertEqual(outcome, "never")
+                    self.assertEqual(self.plan(state, "observed", outcome), "hold")
+
 
 class Monitor(unittest.TestCase):
     def test_slot_boundary_duplicates_and_long_cycle(self):
