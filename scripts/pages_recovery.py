@@ -7,6 +7,7 @@ import subprocess
 
 
 SUBMIT = "Submit sealed Pages release"
+PUBLIC_SMOKE = "Read the published edition in Chromium and compare sealed resources"
 TERMINAL = {"succeed", "deployment_failed", "deployment_perms_error", "deployment_content_failed", "deployment_cancelled"}
 CREATED = re.compile(rb"^\S+ Created deployment for ([a-f0-9]{40}), ID: ([0-9]{1,20}|[a-f0-9]{40})\r?$", re.MULTILINE)
 
@@ -30,8 +31,20 @@ def settled_by_id(base, job):
             and json.loads(github(f"{base}/pages/deployments/{deployment}"))["status"] in TERMINAL)
 
 
+def interrupted_recheck(jobs):
+    smoke = [job for job in jobs if job["name"] == "public-smoke"]
+    finalize = [job for job in jobs if job["name"] == "finalize-release"]
+    return (
+        len(smoke) == len(finalize) == 1
+        and smoke[0]["status"] == finalize[0]["status"] == "completed"
+        and smoke[0]["conclusion"] == "success"
+        and finalize[0]["conclusion"] == "skipped"
+        and any(step["name"] == PUBLIC_SMOKE and step["conclusion"] == "success" for step in smoke[0]["steps"])
+    )
+
+
 def deployment_outcome(release):
-    """The exact attempt identifies an accepted, terminal deploy or a skipped submit."""
+    """Classify the exact attempt's deployment and any interrupted recheck."""
     run, attempt = release["run"], release["attempt"]
     repository = os.environ.get("GITHUB_REPOSITORY")
     token = os.environ.get("GH_TOKEN")
@@ -44,11 +57,13 @@ def deployment_outcome(release):
         jobs = result["jobs"]
         if result["total_count"] != len(jobs) or any(str(job["run_id"]) != run for job in jobs):
             return "unknown"
-        jobs = [job for job in jobs if job["name"] == "deploy" and job["status"] == "completed"]
-        if len(jobs) != 1:
+        deployments = [job for job in jobs if job["name"] == "deploy"]
+        if len(deployments) != 1 or deployments[0]["status"] != "completed":
             return "unknown"
-        job = jobs[0]
+        job = deployments[0]
         if job["conclusion"] == "skipped":
+            if release.get("purpose") == "recheck" and interrupted_recheck(jobs):
+                return "recheck-verified"
             return "never"
         steps = [step for step in job["steps"] if step["name"] in {SUBMIT, "Run actions/deploy-pages@v4"}]
         if len(steps) == 1:
@@ -77,6 +92,8 @@ def plan(state, probe, *, valid, approved, now, deploy=deployment_outcome):
             return "hold", None, "unsettled-deployment"
         if probe == "observed" and pending.get("purpose") != "recheck":
             return "recheck", pending, "missing-browser-evidence"
+        if probe == "observed" and terminal == "recheck-verified":
+            return "recheck", pending, "verified-recheck-not-finalized"
         if probe == "confirmed":
             return "clear", pending, "verified-lkg-is-public"
         if probe == "legacy-observed":

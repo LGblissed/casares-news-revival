@@ -374,9 +374,11 @@ class WorkflowContract(unittest.TestCase):
 
     def test_durable_writer_follows_both_verifiers_and_deploy_rejects_stale_attempt(self):
         workflow = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
-        self.assertIn("  finalize-release:\n    needs: [prepare, public-smoke]", workflow)
+        finalize = workflow.split("\n  finalize-release:\n", 1)[1].split("\n  attention:\n", 1)[0]
+        self.assertIn("needs: [prepare, public-smoke]", finalize)
+        self.assertIn("always() && !cancelled() && github.ref == 'refs/heads/main'", finalize)
+        self.assertIn("needs.prepare.result == 'success' && needs.public-smoke.result == 'success'", finalize)
         self.assertIn("needs.deploy.result == 'success'", workflow)
-        self.assertIn("needs.public-smoke.result == 'success'", workflow)
         deploy = workflow.split("\n  deploy:\n", 1)[1].split("\n  public-smoke:\n", 1)[0]
         self.assertLess(deploy.index('github-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT'),
                         deploy.index("uses: actions/deploy-pages"))
