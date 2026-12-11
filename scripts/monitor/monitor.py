@@ -83,7 +83,7 @@ def observe(clock, worker_origin, activation=None, fetch=read, mirror=None):
             or remote.path not in {"", "/"} or remote.query or remote.fragment
             or not remote.hostname.endswith(".workers.dev")):
         raise ValueError("configure the approved Workers HTTPS origin")
-    measures = dict(CollectionHealthy=0, ControllerHealthy=0, ReleaseHealthy=0)
+    measures = dict(CollectionHealthy=0, SourceHealthy=0, ControllerHealthy=0, ReleaseHealthy=0)
     if mirror is not None:
         measures["MirrorHealthy"] = 0
     try:
@@ -99,6 +99,15 @@ def observe(clock, worker_origin, activation=None, fetch=read, mirror=None):
         stamp = millis(cycle.get("at"))
         measures["CollectionHealthy"] = int(cycle.get("verification") == "exact-bundle" and stamp is not None
                                             and 0 <= clock - stamp < 60 * 60_000)
+        incidents = state.get("incidents", [])
+        holds = state.get("publisherHolds", {})
+        # In-flight reservations are normal. A reservation beyond the five-minute
+        # send window is actionable even when no later collector run records it.
+        if (isinstance(incidents, list) and all(incident == "portal" for incident in incidents)
+                and isinstance(holds, dict)
+                and all((held := millis(at)) is not None and -120_000 <= clock - held < 300_000
+                        for at in holds.values())):
+            measures["SourceHealthy"] = 1
         release = state.get("confirmedRelease") or {}
         pending = state.get("pendingRelease")
         staged = millis(pending.get("stagedAt")) if isinstance(pending, dict) else None

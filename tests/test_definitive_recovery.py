@@ -139,9 +139,26 @@ class Monitor(unittest.TestCase):
         def fake(url, limit):
             return (json.dumps(state).encode() if url == monitor.STATE else b"{}")
         result = monitor.observe(now, "https://fixture.example.workers.dev", fetch=fake)
-        self.assertEqual(result, {"CollectionHealthy": 1, "ControllerHealthy": 0, "ReleaseHealthy": 0})
+        self.assertEqual(result, {"CollectionHealthy": 1, "SourceHealthy": 1,
+                                  "ControllerHealthy": 0, "ReleaseHealthy": 0})
         with self.assertRaises(ValueError):
             monitor.observe(now, "https://fixture.example.workers.dev@other.example", fetch=fake)
+
+    def test_monitor_alerts_for_an_aged_reservation_without_a_later_collection(self):
+        now = monitor.millis(NOW.isoformat())
+        state = {"lastEffectiveCycle": {"at": NOW.isoformat(), "verification": "exact-bundle"},
+                 "publisherHolds": {"casares.gob.ar": (NOW - timedelta(minutes=6)).isoformat()}}
+
+        def fake(url, limit):
+            return json.dumps(state if url == monitor.STATE else {}).encode()
+
+        origin = "https://fixture.example.workers.dev"
+        self.assertEqual(monitor.observe(now, origin, fetch=fake)["SourceHealthy"], 0)
+        state["publisherHolds"]["casares.gob.ar"] = (NOW - timedelta(seconds=30)).isoformat()
+        self.assertEqual(monitor.observe(now, origin, fetch=fake)["SourceHealthy"], 1)
+        state["incidents"] = ["publisher-pacing-municipalidad"]
+        self.assertEqual(monitor.observe(now, origin, fetch=fake)["SourceHealthy"], 0)
+        self.assertEqual(monitor.observe(now, origin, fetch=fake)["CollectionHealthy"], 1)
 
     def test_mirror_rejects_stale_or_corrupt_data_and_uses_compare_and_swap(self):
         from base64 import b64encode

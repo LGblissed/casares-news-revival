@@ -121,6 +121,21 @@ Resources:
       TreatMissingData: breaching
       AlarmActions: [!Ref Alerts]
       OKActions: [!Ref Alerts]
+  SourceAcquisition:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Publisher hold or persistent acquisition incident. Inspect health.json incidents and publisherHolds before attempting recovery.
+      Namespace: CasaresNews
+      MetricName: SourceHealthy
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Statistic: Maximum
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alerts]
+      OKActions: [!Ref Alerts]
   PublicRelease:
     Type: AWS::CloudWatch::Alarm
     Properties:

@@ -18,7 +18,7 @@ from urllib.response import addinfourl
 
 import edition
 from scripts import production
-from scripts.acquisition_pacing import CLOCK_MARGIN, PublisherPacing, crawl_delay
+from scripts.acquisition_pacing import CLOCK_MARGIN, PublisherPacing, pacing_policy
 
 
 NOW = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
@@ -47,12 +47,48 @@ class PublisherPacingTests(unittest.TestCase):
 
     def test_clock_and_parser_apply_maximum_matching_rule_in_seconds(self):
         body = b"User-agent: other\nCrawl-delay: 9999\nUser-agent: *\nCrawl-delay: 3600\nUser-agent: CasaresNews\nCrawl-delay: 4.2\n"
-        self.assertEqual(crawl_delay(body), 3600)
-        self.assertEqual(crawl_delay(b"User-agent: casaresnews\nCrawl-delay: 0.0000001 # wait\n"), 1)
-        self.assertIsNone(crawl_delay(b"User-agent: *\nCrawl-delay: unclear\n"))
-        self.assertEqual(crawl_delay(b"User-agent: other\nCrawl-delay: unclear\n"), 0)
+        self.assertEqual(pacing_policy(body), (3600, None))
+        self.assertEqual(pacing_policy(b"User-agent: casaresnews\nCrawl-delay: 0.0000001 # wait\n"), (1, None))
+        with self.assertRaises(ValueError):
+            pacing_policy(b"User-agent: *\nCrawl-delay: unclear\n")
+        self.assertEqual(pacing_policy(b"User-agent: other\nCrawl-delay: unclear\n"), (0, None))
         self.assertFalse(edition.robots_allows(b"User-agent: *\nCrawl-delay: 1\nUser-agent: other\nDisallow: /",
                                              BASE["feed"]))
+
+    def test_municipal_robots_uses_strict_rate_and_window_on_existing_checkpoints(self):
+        rules = ("User-agent: *\nCrawl-delay: 60 # seconds\nVisit-time: 0300-1200\n"
+                 "Request-rate: 6/60m\nRequest-rate: 3/60m 1200-0300\n")
+        source = {**BASE, "id": "municipalidad", "url": "https://casares.gob.ar/",
+                  "feed": "https://casares.gob.ar/feed/"}
+        kwargs = dict(sources=[source], collectors={"municipalidad": {"robotsRules": rules}})
+        self.assertEqual(pacing_policy(rules.encode()), (1200, (180, 720)))
+        contacted = NOW.replace(hour=4, minute=23)
+        ledger = {"casares.gob.ar": {"reserved": False, "at": contacted.isoformat(),
+                                    "until": (contacted + timedelta(minutes=3)).isoformat(), "delaySeconds": 60}}
+        wire, save = Mock(return_value=(200, {}, b"fixture")), Mock()
+        restart = self.gate(Clock(contacted + timedelta(minutes=10)), save, wire, ledger=ledger, **kwargs)
+        with self.assertRaises(edition.PublisherDeferred) as early:
+            restart.send(source["feed"])
+        self.assertEqual(early.exception.due, (contacted + timedelta(minutes=22)).isoformat())
+        outside = self.gate(Clock(NOW), save, wire, **kwargs)
+        with self.assertRaises(edition.PublisherDeferred) as overnight:
+            outside.send(source["feed"])
+        self.assertEqual(overnight.exception.due, (NOW + timedelta(days=1)).replace(hour=3, minute=2).isoformat())
+        wire.assert_not_called()
+        save.assert_not_called()
+        self.gate(Clock(contacted + timedelta(minutes=22)), save, wire, ledger=ledger, **kwargs).send(source["feed"])
+        wire.assert_called_once()
+
+    def test_visit_window_closing_during_reservation_prevents_the_unsent_request(self):
+        source = {**BASE, "id": "municipalidad", "url": "https://casares.gob.ar/",
+                  "feed": "https://casares.gob.ar/feed/"}
+        clock = Clock(NOW.replace(hour=11, minute=57, second=55))
+        wire = Mock()
+        gate = self.gate(clock, lambda _: clock.advance(10), wire, sources=[source])
+        with self.assertRaises(edition.PublisherDeferred):
+            gate.send(source["feed"])
+        wire.assert_not_called()
+        self.assertFalse(gate.finish()["casares.gob.ar"]["reserved"])
 
     def test_reservation_is_durable_before_first_request_and_shared_within_cycle(self):
         clock, order, persisted = Clock(), [], {}

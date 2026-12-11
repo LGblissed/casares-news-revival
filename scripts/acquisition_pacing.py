@@ -9,11 +9,14 @@ from urllib.parse import urlsplit
 from edition import PublisherDeferred, SourceError, fetch, header_retry_after
 
 
-KNOWN_FLOORS = {"casareshoy.com.ar": 3600}
+KNOWN_FLOORS = {"casareshoy.com.ar": 3600, "casares.gob.ar": 1200}
+KNOWN_WINDOWS = {"casares.gob.ar": (180, 720)}
 CLOCK_MARGIN = timedelta(minutes=2)
 SEND_WINDOW = timedelta(minutes=5)
 STOP = datetime.max.replace(tzinfo=timezone.utc)
 HOST = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*\Z")
+DIRECTIVES = {"allow", "disallow", "crawl-delay", "visit-time", "request-rate"}
+RATE = re.compile(r"([1-9][0-9]{0,5})/([1-9][0-9]{0,5})([smh])?(?:[ \t]+([0-9]{4}-[0-9]{4}))?\Z")
 
 
 def aware(value):
@@ -27,9 +30,8 @@ def add(at, delay):
     return STOP if STOP - at < delay else at + delay
 
 
-def crawl_delay(body):
-    """Conservatively use the highest seconds in applicable wildcard/named groups."""
-    agents, seen_rule, seconds = set(), False, 0
+def pacing_rules(body):
+    agents, seen_rule = set(), False
     for raw in body.decode("utf-8-sig", errors="replace").splitlines():
         field, _, value = raw.partition("#")[0].partition(":")
         field, value = field.strip().lower(), value.strip().lower()
@@ -37,15 +39,60 @@ def crawl_delay(body):
             if seen_rule:
                 agents, seen_rule = set(), False
             agents.add(value)
-        elif field in {"allow", "disallow", "crawl-delay"} and agents:
+        elif field in DIRECTIVES and agents:
             seen_rule = True
-            if field != "crawl-delay" or not agents.intersection({"*", "casaresnews"}):
-                continue
+            if agents.intersection({"*", "casaresnews"}):
+                yield field, value
+
+
+def visit_window(value):
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{4}", value):
+        raise ValueError("invalid visit window")
+    start, end = value.split("-")
+    bounds = [(int(part[:2]), int(part[2:])) for part in (start, end)]
+    if any(hour >= 24 or minute >= 60 for hour, minute in bounds):
+        raise ValueError("invalid visit window")
+    start, end = (hour * 60 + minute for hour, minute in bounds)
+    if timedelta(minutes=(end - start) % 1440) <= 2 * CLOCK_MARGIN:
+        raise ValueError("visit window has no safe opening")
+    return start, end
+
+
+def pacing_policy(body):
+    """Apply conservative spacing across all applicable rate bands."""
+    seconds, windows = 0, set()
+    for field, value in pacing_rules(body):
+        if field == "crawl-delay":
             if not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,12})?", value):
-                return None
+                raise ValueError("invalid crawl delay")
             whole, _, fraction = value.partition(".")
             seconds = max(seconds, int(whole) + int(bool(fraction.strip("0"))))
-    return seconds
+        elif field == "visit-time":
+            windows.add(visit_window(value))
+        elif field == "request-rate":
+            rate = RATE.fullmatch(value)
+            if not rate:
+                raise ValueError("invalid request rate")
+            requests, duration, unit, band = rate.groups()
+            if band:
+                visit_window(band)
+            interval = int(duration) * {None: 1, "s": 1, "m": 60, "h": 3600}[unit]
+            seconds = max(seconds, (interval + int(requests) - 1) // int(requests))
+    if len(windows) > 1:
+        raise ValueError("conflicting visit windows")
+    return seconds, next(iter(windows), None)
+
+
+def visit_due(at, window):
+    if window is None or at == STOP:
+        return at
+    start, end = window
+    opening = at.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(minutes=start) + CLOCK_MARGIN
+    duration = timedelta(minutes=(end - start) % 1440) - 2 * CLOCK_MARGIN
+    day = timedelta(days=1)
+    if at < opening:
+        return at if at < opening - day + duration else opening
+    return at if at < add(opening, duration) else add(opening, day)
 
 
 def strict_delay(*values):
@@ -80,7 +127,8 @@ class PublisherPacing:
         validate_ledger(ledger, self.start)
         self.ledger = dict(ledger)
         self.lock = Lock()
-        self.delays, self.legacy, self.retry_after, self.touched, self.active = {}, {}, {}, {}, set()
+        self.delays, self.windows, self.legacy, self.retry_after, self.touched = {}, {}, {}, {}, {}
+        self.active = set()
         for source in sources:
             host = self.origin(source["url"])
             if host in self.delays:
@@ -90,7 +138,7 @@ class PublisherPacing:
             rules = previous.get("robotsRules", "")
             if not isinstance(rules, str):
                 raise ValueError("invalid durable publisher robots rules")
-            self.delays[host] = strict_delay(KNOWN_FLOORS.get(host, 0), known, crawl_delay(rules.encode()))
+            self.set_policy(host, rules.encode(), known)
             prior = [aware(previous[k]) for k in ("lastAttempt", "lastFeedRequest", "robotsChecked") if previous.get(k)]
             if any(at > self.start + CLOCK_MARGIN for at in prior):
                 raise ValueError("publisher attempt timestamp is in the future")
@@ -110,6 +158,14 @@ class PublisherPacing:
         if elapsed < timedelta() or abs(current - self.start - elapsed) > CLOCK_MARGIN:
             raise ValueError("publisher clock moved outside its safety margin")
         return current, elapsed
+
+    def set_policy(self, host, body, prior):
+        try:
+            delay, window = pacing_policy(body)
+        except ValueError:
+            delay, window = None, None
+        self.delays[host] = strict_delay(KNOWN_FLOORS.get(host, 0), prior, delay)
+        self.windows[host] = window or KNOWN_WINDOWS.get(host)
 
     def send(self, url, **kwargs):
         host = self.origin(url)
@@ -135,6 +191,8 @@ class PublisherPacing:
                 due = STOP if delay is None else now
             if self.retry_after[host]:
                 due = max(due, add(self.retry_after[host], CLOCK_MARGIN))
+            if self.windows[host] is not None:
+                due = visit_due(max(due, now), self.windows[host])
             if due == STOP and reason == "origin-pacing":
                 reason = "policy-unknown"
             if now < due:
@@ -146,17 +204,25 @@ class PublisherPacing:
                 self.reserve(proposed)  # any write error, including an ambiguous acknowledgement, forbids the HTTP request
                 self.ledger = proposed
                 self.active.add(host)
-            _, elapsed = self.now()
+            current, elapsed = self.now()
             if elapsed >= SEND_WINDOW:
                 raise RuntimeError("publisher request window closed before authorization could be used")
+            if self.windows[host] is not None and (opening := visit_due(current, self.windows[host])) > current:
+                # The reservation succeeded, but the window closed before any call was sent.
+                self.touched[host] = {"reserved": False, "at": current.isoformat(),
+                                      "until": opening.isoformat(), "delaySeconds": delay}
+                raise PublisherDeferred(opening.isoformat(), "origin-pacing")
             self.touched.pop(host, None)
         retry = None
         settle_safe = False
         try:
             result = self.request(url, single_request=True, **kwargs)
             if urlsplit(url).path == "/robots.txt" and result[0] == 200:
-                rules = None if result[2].lstrip().startswith(b"<") else crawl_delay(result[2])
-                delay = self.delays[host] = strict_delay(delay, rules)
+                if result[2].lstrip().startswith(b"<"):
+                    self.delays[host] = None
+                else:
+                    self.set_policy(host, result[2], delay)
+                delay = self.delays[host]
             if deadline := header_retry_after(result[1], now=self.now()[0], strict=True):
                 retry = aware(deadline)
             settle_safe = True
