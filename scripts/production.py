@@ -111,6 +111,10 @@ def save_checkpoint(parent, state, *, backup=None):
     entries = f"100644 blob {blob}\tstate.json\n"
     health = {key: state[key] for key in ("version", "lastEffectiveCycle", "lastAcquisitionSlot", "incidents",
                                         "confirmedRelease", "pendingRelease", "cycleHistory") if key in state}
+    health["publisherHolds"] = {
+        origin: entry["at"] for origin, entry in state.get("publisherPacing", {}).items()
+        if entry["reserved"] or entry["until"].startswith("9999-")
+    }
     heartbeat_blob = git("hash-object", "-w", "--stdin", input_text=json.dumps(health, separators=(",", ":")) + "\n")
     entries += f"100644 blob {heartbeat_blob}\thealth.json\n"
     old_backup = git("ls-tree", parent, "lkg.zip") if parent else ""

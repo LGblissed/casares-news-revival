@@ -281,13 +281,21 @@ class CheckpointRace(unittest.TestCase):
         git("config", "protocol.ext.allow", "always")
         git("remote", "add", "origin", "ext::git %s state.git")
         pending = dict(commit=COMMIT, digest=DIGEST, manifestSha256=MANIFEST, run="41", attempt="1", checkpoint=PARENT)
-        saved = {"version": 1, "pendingRelease": pending, "collectors": {}, "incidents": [], "portalFailures": 0}
+        saved = {"version": 1, "pendingRelease": pending, "collectors": {}, "incidents": [], "portalFailures": 0,
+                 "publisherPacing": {
+                     "casares.gob.ar": {"reserved": True, "at": NOW.isoformat(),
+                                        "until": "9999-12-31T23:59:59.999999+00:00", "delaySeconds": 1200},
+                     "fixture.test": {"reserved": False, "at": NOW.isoformat(),
+                                      "until": NOW.isoformat(), "delaySeconds": 0},
+                 }}
         snapshot = {"deployment": {"commit": COMMIT, "digest": DIGEST, "publishedAt": NOW.isoformat()}}
         receipt = f"github-pages-41-1:{COMMIT}:{DIGEST}:{MANIFEST}:{PARENT}"
         observe = Mock()
         with patch.object(production, "ROOT", root), \
                 patch.dict("os.environ", {"GITHUB_RUN_ID": "41", "GITHUB_RUN_ATTEMPT": "1"}):
             first = production.save_checkpoint(None, saved)
+            projected = json.loads(git("--git-dir=state.git", "show", f"{first}:health.json"))
+            self.assertEqual(projected["publisherHolds"], {"casares.gob.ar": NOW.isoformat()})
 
             def intervening_writer(*_args):
                 production.save_checkpoint(first, {**saved, "incidents": ["intervening update"]})
