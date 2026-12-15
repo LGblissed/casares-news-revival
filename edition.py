@@ -40,7 +40,7 @@ KEEP = 60
 ATOM = "{http://www.w3.org/2005/Atom}"
 DC = "{http://purl.org/dc/elements/1.1/}"
 RSS_CONTENT = "{http://purl.org/rss/1.0/modules/content/}encoded"
-FEED_CONTEXT_VERSION = 1
+FEED_CONTEXT_VERSION = 2
 TRACKING = {"fbclid", "gclid", "mc_cid", "mc_eid", "igshid"}
 CATEGORIES = {
     "Comunidad": {"sociales", "comunidad", "instituciones locales", "sociedad", "discapacidad",
@@ -63,7 +63,7 @@ GENERIC_NOTICES = {"comunicado", "comunicado municipal", "informacion municipal"
 TOPIC_TERMS = (
     ("Cultura", ("taller navideno", "talleres de cultura", "fiesta nacional del girasol")),
     ("Educación", ("cec", "cept", "formacion docente", "escuela primaria", "escuela secundaria")),
-    ("Deportes", ("futbol", "patin", "rugby", "liga casarense")),
+    ("Deportes", ("futbol", "patin", "rugby", "liga casarense", "hockey", "basquet")),
     ("Salud", ("hospital", "unidad de terapia intensiva", "centro de salud")),
     ("Comunidad", ("accudi", "bomberos voluntarios", "programa muna")),
 )
@@ -248,7 +248,7 @@ def article(source, title, url, published, tags, via=None):
 def acceptable_date(published, source, now):
     today = now.astimezone(CASARES).date()
     day = date.fromisoformat(local_day(published))
-    if day > today or sort_time(published) > now + timedelta(minutes=5):
+    if day > today or sort_time(published) > now:
         return False
     days = source.get("recentDays")
     return days is None or day >= today - timedelta(days=days - 1)
@@ -301,7 +301,8 @@ def parse_feed(body, source, now, selection=None, observations=None, *, via=None
             tags = [tag.get("term") for tag in entry.findall(ATOM + "category")]
             summary = entry.find(ATOM + "summary")
             description = "".join(summary.itertext()) if summary is not None else ""
-            content = None
+            node = entry.find(ATOM + "content")
+            content = "".join(node.itertext()) if node is not None else None
         try:
             if link and seen is not None:
                 seen.add(canonical_url(link, source))
@@ -314,6 +315,8 @@ def parse_feed(body, source, now, selection=None, observations=None, *, via=None
         valid_entries += 1
         if not acceptable_date(item["published"], source, now):
             selection["outOfWindow"] += 1
+            if sort_time(item["published"]) > now:
+                selection["future"] = selection.get("future", 0) + 1
             continue
         if source.get("kind") == "notice" and words(item["title"]) in GENERIC_NOTICES:
             selection["filtered"] += 1
@@ -321,12 +324,12 @@ def parse_feed(body, source, now, selection=None, observations=None, *, via=None
         cached = observations.get(item["url"]) if observations is not None else None
         if channel_only and cached and cached["article"]["via"] == source["feed"]:
             continue
-        summary = observation(source, item, tags, description, cached)
-        entry = summary
-        if (content and summary["decision"]["verdict"] == "uncertain"
-                and source.get("localScope") == "section"):
-            # Use the already downloaded opening for a scoped feed. Discard it after assessing it.
-            entry = observation(source, item, tags, plain(content[:8192], 1200), cached)
+        # Read only the opening, never the related links or publisher footer.
+        # Fingerprint both inputs together so a repeated feed keeps its detail verdict.
+        if content and source.get("localScope") in {"section", "mixed"}:
+            opening = re.split(r"(?i)<(?:aside|footer|nav|script)\b", content[:8192], maxsplit=1)[0]
+            description = plain(opening, 1100) + " " + plain(description, 400)
+        entry = observation(source, item, tags, description, cached)
         if observations is not None:
             observations[item["url"]] = entry
         if (record := selected_record(entry)) is not None:
@@ -507,6 +510,9 @@ def news_metadata(body):
                     lead = lead or node["description"]
                 if isinstance(node.get("articleSection"), str):
                     tags.append(node["articleSection"])
+                if (isinstance(node.get("articleBody"), str) and isinstance(node.get("headline"), str)
+                        and isinstance(title, str) and words(node["headline"]) == words(title)):
+                    page.opening = plain(node["articleBody"][:8192], 1100)
     return page, title, published, tags, lead
 
 
@@ -664,7 +670,7 @@ def review_observations(source, previous, now, recheck):
 def eligible_details(source, observations):
     return [entry for entry in observations.values()
             if entry["decision"]["verdict"] == "uncertain" and not entry.get("detailsChecked")
-            and entry["article"]["via"] == source["feed"]
+            and entry["article"]["via"] in (source["feed"], source.get("recoveryFeed"))
             and entry["detailAttempts"] < DETAIL_ATTEMPTS]
 
 
@@ -675,7 +681,7 @@ def enrich_observations(source, observations, robots, request, now, retry_after,
     if not budget:
         return 0, None
     candidates = sorted(eligible_details(source, observations),
-                        key=lambda entry: sort_time(entry["article"]["published"]), reverse=not restricted)
+                        key=lambda entry: sort_time(entry["article"]["published"]), reverse=True)
     used = 0
     for entry in candidates:
         item = entry["article"]
@@ -689,7 +695,9 @@ def enrich_observations(source, observations, robots, request, now, retry_after,
             status, _, body = request(url, headers={"Accept": "text/html"}, limit=768 * 1024)
             if status != 200:
                 raise SourceError(f"article details returned HTTP {status}")
-            _, _, _, tags, lead = news_metadata(body)
+            page, heading, _, tags, lead = news_metadata(body)
+            if isinstance(heading, str) and words(heading) == words(item["title"]) and getattr(page, "opening", None):
+                lead = page.opening + " " + plain(lead, 400)
             decision = territorial.assess(source, item["title"], [*entry["tags"], *tags], plain(lead, 1500))
             entry["decision"] = decision
             entry["detailsChecked"] = True
@@ -1060,9 +1068,10 @@ def recovery_feed(source, previous, now, robots, request, observations, seen, *,
         if status == 200:
             # Stage observations until the response is validated. The primary copy wins on overlap.
             extra = dict(observations)
-            parse_feed(body, source, now, observations=extra, via=url, channel_only=True, seen=seen)
+            selection = {}
+            parse_feed(body, source, now, selection, observations=extra, via=url, channel_only=True, seen=seen)
             observations.update(extra)
-            validators = response_validators(headers)
+            validators = {} if selection.get("future") else response_validators(headers)
         elif status != 304 or not validators or not old.get("lastSuccess"):
             raise SourceError(f"recovery feed returned HTTP {status}")
     except PublisherDeferred:
@@ -1139,7 +1148,7 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None, publisher
     if ruta5:
         current_context = isinstance(previous.get("sectionPending"), list)
     else:
-        current_context = (source.get("localScope") != "section" or calendar
+        current_context = (source.get("localScope") not in {"section", "mixed"} or calendar
                            or previous.get("feedContext") == FEED_CONTEXT_VERSION)
     validators = previous.get("validators", {}) if same_feed and previous.get("policy") == policy and current_context else {}
     headers = {"Accept": "text/html" if calendar or ruta5 else "application/rss+xml, application/atom+xml, application/xml, text/xml",
@@ -1277,6 +1286,7 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None, publisher
         "validators": validators if cached_response else {header: response[key] for header, key in
                        [("If-None-Match", "ETag"), ("If-Modified-Since", "Last-Modified")]
                        if not partial and not section_state.get("sectionQueueOverflow")
+                       and not section_state.get("selection", {}).get("future")
                        and key in response and len(response[key]) <= 512
                        and not re.search(r"[\r\n]", response[key])},
     }

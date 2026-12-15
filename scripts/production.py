@@ -107,6 +107,20 @@ def load_checkpoint():
 def _health_projection(state):
     health = {key: state[key] for key in ("version", "lastEffectiveCycle", "lastAcquisitionSlot", "incidents",
                                         "confirmedRelease", "pendingRelease", "cycleHistory") if key in state}
+    # Count only original timestamps from the confirmed public edition.
+    # A rebuild, a new seed date, or a successful poll cannot reset this clock.
+    edition = state.get("edition") or {}
+    release = state.get("confirmedRelease") or {}
+    if release.get("digest") and release["digest"] == (edition.get("deployment") or {}).get("digest"):
+        latest = {}
+        for story in edition.get("articles", []):
+            published = story["published"]
+            if story.get("via") == story["url"] or len(published) == 10:
+                continue
+            source = story["source"]
+            if source not in latest or sort_time(published) > sort_time(latest[source]):
+                latest[source] = published
+        health["latestPublishedBySource"] = latest
     pacing = state.get("publisherPacing", {})
     health["publisherHolds"] = {
         origin: entry["at"] for origin, entry in pacing.items()
@@ -320,6 +334,10 @@ def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request
     polled = {}
     pacing_incidents = {incident for incident in saved.get("incidents", []) if incident.startswith("publisher-pacing-")}
     if live:
+        if publisher_pacing:
+            for source in active:
+                if urlsplit(source["url"]).netloc in publisher_pacing.probes:
+                    states[source["id"]].pop("robotsChecked", None)
         held = {origin for origin, entry in saved.get("publisherPacing", {}).items()
                 if entry["reserved"] or entry["until"].startswith("9999-")}
         pacing_incidents = {"publisher-pacing-" + source["id"] for source in active
@@ -337,8 +355,10 @@ def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request
                           publisher_delay=publisher_pacing.delay_seconds if publisher_pacing else None)
         states.update(updated)
         if publisher_pacing:
+            pacing_incidents.clear()
+            final_pacing = publisher_pacing.finish()
             for source in active:
-                entry = publisher_pacing.finish().get(urlsplit(source["url"]).netloc)
+                entry = final_pacing.get(urlsplit(source["url"]).netloc)
                 if entry and (entry["reserved"] or entry["until"].startswith("9999-")):
                     pacing_incidents.add("publisher-pacing-" + source["id"])
     publishable = build_candidate(sources, active, seed, agenda, states, now)

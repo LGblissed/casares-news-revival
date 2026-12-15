@@ -4,6 +4,8 @@ import {addTransition, newOutbox, validOutbox} from './outbox.mjs';
 export const minute = 60_000;
 export const workflowId = 440402585;
 export const modeName = 'slot_assist';
+const cronMinutes = [16, 20, 46, 50];
+export const watchdogCron = `${cronMinutes.join(',')} * * * *`;
 const period = 30 * minute;
 const tolerance = 15 * minute;
 const anchor = 13 * minute;
@@ -26,11 +28,16 @@ const knownIncidents = new Set(['api_unavailable', 'credential_expiring', 'crede
 const isoStamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 const stamp = value => typeof value === 'string' && isoStamp.test(value) ? Date.parse(value) : NaN;
 
+export const nominalCronMinute = at => instant(at) ? at - at % minute : null;
+
 function tickSlot(now, scheduledAt) {
   if (!instant(now) || !instant(scheduledAt) || now < scheduledAt) return null;
-  const slot = Math.floor((scheduledAt - anchor) / period) * period + anchor;
-  const offset = scheduledAt - slot;
-  return (offset === 3 * minute || offset === 7 * minute) && now < slot + cutoff ? slot : null;
+  // Identify the configured UTC minute using provider time. Raw provider time
+  // remains the lower bound, and the absolute slot deadline never moves.
+  const nominal = nominalCronMinute(scheduledAt);
+  if (!cronMinutes.includes((nominal / minute) % 60)) return null;
+  const slot = Math.floor((nominal - anchor) / period) * period + anchor;
+  return now < slot + cutoff ? slot : null;
 }
 
 function effectiveCycle(state, now) {
@@ -128,7 +135,8 @@ export async function tick({now, scheduledAt, mode, expiresAt, renewable, canary
   const journal = await load();
   if (journal === undefined) return hold('journal_missing');
   if (!validJournal(journal, now)) return hold('journal_unknown');
-  if (journal.lastScheduledAt !== undefined && scheduledAt <= journal.lastScheduledAt) return hold('replayed_tick');
+  if (journal.lastScheduledAt !== undefined
+      && nominalCronMinute(scheduledAt) <= nominalCronMinute(journal.lastScheduledAt)) return hold('replayed_tick');
   let next = {...journal, lastTick: now, lastScheduledAt: scheduledAt,
     attempts: journal.attempts.filter(entry => now - entry.at < day || entry.at === journal.pending?.at)};
   // An older bounded request cannot begin collection in a later slot.

@@ -26,6 +26,8 @@ class ProductionTests(unittest.TestCase):
     def setUp(self):
         self.sources, self.seed, self.agenda = [read_json(DATA / name) for name in
                                                ("sources.json", "seed.json", "agenda.json")]
+        # Replay December 4 with only the curated links available that day.
+        self.seed["articles"] = [row for row in self.seed["articles"] if row["published"] <= NOW.date().isoformat()]
         self.sources = [source if source["id"] == "municipalidad" else {**source, "acceptance": "LINK_ONLY"}
                         for source in self.sources]
         self.baseline = public_edition(self.sources, seed_state(self.sources, self.seed), self.seed["date"], None)
