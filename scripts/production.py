@@ -104,17 +104,59 @@ def load_checkpoint():
     return ref, saved
 
 
+def _health_projection(state):
+    health = {key: state[key] for key in ("version", "lastEffectiveCycle", "lastAcquisitionSlot", "incidents",
+                                        "confirmedRelease", "pendingRelease", "cycleHistory") if key in state}
+    pacing = state.get("publisherPacing", {})
+    health["publisherHolds"] = {
+        origin: entry["at"] for origin, entry in pacing.items()
+        if entry["reserved"] or entry["until"].startswith("9999-")
+    }
+    collectors = state.get("collectors", {})
+    source_health = {}
+    attempts = []  # A reservation alone does not prove a collector attempt.
+    for source_id, collector in collectors.items():
+        if isinstance(collector.get("lastAttempt"), str):
+            attempts.append(collector["lastAttempt"])
+        item = {
+            "status": collector.get("status"),
+            "lastAttempt": collector.get("lastAttempt"),
+            "lastSuccess": collector.get("lastSuccess"),
+            "latestPublication": collector.get("latestPublication"),
+            "failures": collector.get("failures", 0),
+        }
+        origin = urlsplit(collector.get("feed") or "").netloc
+        if origin and (entry := pacing.get(origin)):
+            if entry["reserved"] and entry["delaySeconds"] is not None:
+                item["holdReason"] = "origin-crash-hold"
+                item["heldAt"] = entry["at"]
+            elif entry["delaySeconds"] is None or entry["until"].startswith("9999-"):
+                item["holdReason"] = "policy-unknown"
+                item["heldAt"] = entry["at"]
+            elif entry.get("until"):
+                item["pacingUntil"] = entry["until"]
+        source_health[source_id] = item
+    if source_health:
+        health["sourceHealth"] = source_health
+    valid_attempts = []
+    for stamp in attempts:
+        try:
+            parsed = datetime.fromisoformat(stamp)
+            if parsed.tzinfo is not None:
+                valid_attempts.append((parsed, stamp))
+        except ValueError:
+            pass
+    if valid_attempts:
+        health["lastAttempt"] = max(valid_attempts, key=lambda pair: pair[0])[1]
+    return health
+
+
 def save_checkpoint(parent, state, *, backup=None):
     if parent is not None and not re.fullmatch(r"[0-9a-f]{40}", parent):
         raise ValueError("invalid checkpoint parent")
     blob = git("hash-object", "-w", "--stdin", input_text=json.dumps(state, ensure_ascii=False, separators=(",", ":")) + "\n")
     entries = f"100644 blob {blob}\tstate.json\n"
-    health = {key: state[key] for key in ("version", "lastEffectiveCycle", "lastAcquisitionSlot", "incidents",
-                                        "confirmedRelease", "pendingRelease", "cycleHistory") if key in state}
-    health["publisherHolds"] = {
-        origin: entry["at"] for origin, entry in state.get("publisherPacing", {}).items()
-        if entry["reserved"] or entry["until"].startswith("9999-")
-    }
+    health = _health_projection(state)
     heartbeat_blob = git("hash-object", "-w", "--stdin", input_text=json.dumps(health, separators=(",", ":")) + "\n")
     entries += f"100644 blob {heartbeat_blob}\thealth.json\n"
     old_backup = git("ls-tree", parent, "lkg.zip") if parent else ""
@@ -336,7 +378,7 @@ def prepare(sources, seed, agenda, saved, current, now, commit, *, live, request
         "edition": retained, "portalFailures": portal_failures, "incidents": sorted(incidents),
     }
     for key in ("pendingRelease", "confirmedRelease", "lastEffectiveCycle", "publisherPacing", "lastAcquisitionSlot",
-                "releaseRecovery", "cycleHistory"):
+                "releaseRecovery", "cycleHistory", "pacingReconciliations"):
         if key in saved:
             state[key] = saved[key]
     last_published = {key: public[key] for key in ("commit", "digest", "publishedAt") if key in public}
