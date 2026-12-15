@@ -14,6 +14,13 @@ KNOWN_WINDOWS = {"casares.gob.ar": (180, 720)}
 CLOCK_MARGIN = timedelta(minutes=2)
 SEND_WINDOW = timedelta(minutes=5)
 STOP = datetime.max.replace(tzinfo=timezone.utc)
+# Run 48968899385 logged two transport errors and one HTML response to
+# robots.txt. Only these exact pre-instrumentation entries qualify for a probe.
+LEGACY_ROBOTS = {
+    "casareshoy.com.ar": ("2026-12-12T11:30:20.090023+00:00", True, 3600),
+    "portaleltoro.com": ("2026-12-12T11:30:25.689081+00:00", True, 0),
+    "casares.gob.ar": ("2026-12-12T11:30:29.901646+00:00", False, None),
+}
 HOST = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*\Z")
 DIRECTIVES = {"allow", "disallow", "crawl-delay", "visit-time", "request-rate"}
 RATE = re.compile(r"([1-9][0-9]{0,5})/([1-9][0-9]{0,5})([smh])?(?:[ \t]+([0-9]{4}-[0-9]{4}))?\Z")
@@ -129,12 +136,24 @@ class PublisherPacing:
         self.lock = Lock()
         self.delays, self.windows, self.legacy, self.retry_after, self.touched = {}, {}, {}, {}, {}
         self.active = set()
+        self.probes = {}
         for source in sources:
             host = self.origin(source["url"])
             if host in self.delays:
                 raise ValueError("publisher pacing requires a single approved collector per origin")
             previous = collectors.get(source["id"], {})
-            known = self.ledger.get(host, {}).get("delaySeconds", 0)
+            record = self.ledger.get(host, {})
+            known = record.get("delaySeconds", 0)
+            legacy = (record.get("at"), record.get("reserved"), known)
+            if (record.get("until") == STOP.isoformat()
+                    and (LEGACY_ROBOTS.get(host) == legacy and previous.get("feed") == source.get("feed")
+                         or record.get("robotsFault") is True)):
+                # Do not mutate the durable hold until the normal reservation
+                # write succeeds. Only a new policy check may pass this gate.
+                self.probes[host] = add(aware(record["at"]), timedelta(days=1) + CLOCK_MARGIN)
+                if record.get("retryUntil"):
+                    self.probes[host] = max(self.probes[host], aware(record["retryUntil"]))
+                known = known if known is not None else record.get("priorDelay", 0)
             rules = previous.get("robotsRules", "")
             if not isinstance(rules, str):
                 raise ValueError("invalid durable publisher robots rules")
@@ -169,6 +188,7 @@ class PublisherPacing:
 
     def send(self, url, **kwargs):
         host = self.origin(url)
+        robots = url == f"https://{host}/robots.txt"
         delay = self.delays[host]
         with self.lock:
             now, elapsed = self.now()
@@ -183,6 +203,8 @@ class PublisherPacing:
                     reason = "origin-crash-hold"
             elif record := self.ledger.get(host):
                 due = max(aware(record["until"]), quiet_after(aware(record["at"]), delay))
+                if robots and host in self.probes:
+                    due = max(self.probes[host], quiet_after(aware(record["at"]), delay))
                 if record["reserved"] and delay is not None:
                     reason = "origin-crash-hold"
             elif self.legacy[host]:
@@ -216,10 +238,13 @@ class PublisherPacing:
         retry = None
         settle_safe = False
         setup_failed = False
+        robots_fault = False
+        prior_delay = delay
         try:
             result = self.request(url, single_request=True, **kwargs)
             if urlsplit(url).path == "/robots.txt" and result[0] == 200:
                 if result[2].lstrip().startswith(b"<"):
+                    robots_fault = True
                     self.delays[host] = None
                 else:
                     self.set_policy(host, result[2], delay)
@@ -233,6 +258,8 @@ class PublisherPacing:
                 retry = aware(error.retry_after)
             settle_safe = error.settle_safe
             setup_failed = (error.transport or {}).get("delivery") == "no-wire"
+            if robots and not settle_safe and (error.transport or {}).get("phase") in {"connect", "send", "headers"}:
+                robots_fault = True
             raise
         finally:
             record = self.ledger[host]
@@ -246,6 +273,10 @@ class PublisherPacing:
                 if retry and retry > end:
                     due = max(due, add(retry, CLOCK_MARGIN))
                 record = {"reserved": False, "at": end.isoformat(), "until": due.isoformat(), "delaySeconds": delay}
+            if robots_fault and retry != STOP:
+                record = {**record, "robotsFault": True, "priorDelay": prior_delay}
+                if retry:
+                    record["retryUntil"] = add(retry, CLOCK_MARGIN).isoformat()
             with self.lock:
                 self.touched[host] = record
 

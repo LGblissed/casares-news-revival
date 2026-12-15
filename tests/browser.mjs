@@ -726,7 +726,7 @@ async function verifyMobileReading() {
   const inserted = {
     ...edition.articles[0], id: "e".repeat(64), title: "Nueva publicación de prueba móvil",
     url: new URL("/mobile-browser-test-only/", edition.articles[0].url).href,
-    published: "2026-12-04",
+    published: edition.seedDate,
   };
   incoming = { ...edition, articles: [inserted, ...edition.articles] };
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
@@ -1083,7 +1083,7 @@ async function verifyBrowser() {
   newest.id = "f".repeat(64);
   newest.title = "Titular de prueba para simular una inserción";
   newest.url = new URL("/browser-test-only/", newest.url).href;
-  newest.published = "2026-12-03";
+  newest.published = edition.seedDate;
   nextEdition = { ...edition, articles: [newest, ...edition.articles] };
   blockEdition = false;
   await desktop.evaluate(() => window.dispatchEvent(new Event("online")));

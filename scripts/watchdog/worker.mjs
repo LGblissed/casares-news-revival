@@ -1,5 +1,5 @@
 // An isolated scheduler candidate. The public handler never exposes the Durable Object.
-import {activeStates, decide, minute, modeName, newJournal, tick, validRun, workflowId} from './policy.mjs';
+import {activeStates, decide, minute, modeName, newJournal, tick, validRun, watchdogCron, workflowId} from './policy.mjs';
 import {deliver} from './outbox.mjs';
 import {appTokens} from './app_auth.mjs';
 
@@ -280,6 +280,7 @@ export default {
   async scheduled(event, env) {
     if (env.MODE !== 'provision' && !activeMode(env) && !shadowMode(env)) return;
     const path = env.MODE === 'provision' ? '/provision' : '/tick';
+    if (path === '/tick' && event.cron !== watchdogCron) throw Error('unexpected watchdog cron trigger');
     const response = await env.WATCHDOG.get(env.WATCHDOG.idFromName('casares')).fetch(`https://internal${path}`, {
       method: 'POST', body: JSON.stringify({scheduledAt: event.scheduledTime}),
     });

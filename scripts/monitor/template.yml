@@ -164,6 +164,20 @@ Resources:
       TreatMissingData: breaching
       AlarmActions: [!Ref Alerts]
       OKActions: [!Ref Alerts]
+  EditorialFreshness:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: No confirmed feed story with an original timestamp in 24 hours. Check publisher output and coverage.
+      Namespace: CasaresNews
+      MetricName: LatestStoryAgeMinutes
+      Period: 300
+      EvaluationPeriods: 3
+      Statistic: Minimum
+      Threshold: 1440
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alerts]
+      OKActions: [!Ref Alerts]
   CadenceCoverage:
     Type: AWS::CloudWatch::Alarm
     Properties:

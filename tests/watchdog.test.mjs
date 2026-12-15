@@ -156,6 +156,15 @@ test('ambiguous POST stays on hold, persists one incident, and stops querying af
   assert.equal(f.posts, 1);
 });
 
+test('provider seconds do not move the cutoff or create a second nominal tick', async () => {
+  const f = fake();
+  const at = now + 25_000;
+  assert.equal((await tick({...f.args, now: at, scheduledAt: at})).action, 'submitted');
+  assert.equal((await tick({...f.args, now: at + 1, scheduledAt: at + 1})).reason, 'replayed_tick');
+  assert.equal((await tick({...f.args, now: now + 5 * minute, scheduledAt: at})).reason, 'invalid_tick_time');
+  assert.equal(f.posts, 1);
+});
+
 test('second view matters, and invalid or replayed cron cannot POST', async () => {
   const f = fake({lookup: count => ({...view, state: count === 1 ? state() : state(1)})});
   assert.equal((await tick(f.args)).reason, 'slot_effective');

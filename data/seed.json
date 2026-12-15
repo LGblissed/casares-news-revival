@@ -1,6 +1,27 @@
 {
-  "date": "2026-12-03",
+  "date": "2026-12-15",
   "articles": [
+    {
+      "source": "casares-hoy",
+      "title": "Hockey: Huracán dio todo en Mar del Plata",
+      "url": "https://casareshoy.com.ar/hockey-huracan-dio-todo-en-mar-del-plata/",
+      "published": "2026-12-14",
+      "category": "Deportes"
+    },
+    {
+      "source": "casares-hoy",
+      "title": "Básquet: Deportivo subcampeón de la liga de Trenque Lauquen",
+      "url": "https://casareshoy.com.ar/basquet-deportivo-subcampeon-de-la-liga-de-trenque-lauquen/",
+      "published": "2026-12-14",
+      "category": "Deportes"
+    },
+    {
+      "source": "portal-el-toro",
+      "title": "Tragedia en un acceso de Carlos Casares: un motociclista de 25 años murió tras perder el control del vehículo",
+      "url": "https://portaleltoro.com/2026/comunidad/tragedia-en-un-acceso-de-carlos-casares-un-motociclista-de-25-anos-murio-tras-perder-el-control-del-vehiculo/",
+      "published": "2026-12-12",
+      "category": "Comunidad"
+    },
     {
       "source": "ruta5",
       "title": "Entregaron certificados de la Diplomatura en Respuesta a Emergencias y Desastres",

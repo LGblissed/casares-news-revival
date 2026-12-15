@@ -602,7 +602,7 @@ async function loadEdition() {
       timeout = setTimeout(() => controller.abort(), 8000);
     }
     const response = await fetch(new URL("../news.json", import.meta.url), {
-      cache: "no-cache", signal,
+      cache: "no-store", signal,
     });
     if (!response.ok) {
       problem = "Edición no disponible en el sitio";
@@ -618,6 +618,12 @@ async function loadEdition() {
     const data = JSON.parse(payload);
     const candidate = { data, sources: verifyEdition(data), payload, key: readingKey(data) };
     lastSuccessfulLoad = Date.now();
+    // A lagging cache must not replace a newer edition or its pending notice.
+    const latest = pendingEdition?.data.deployment ?? edition?.deployment;
+    if (latest && data.deployment && Date.parse(data.deployment.publishedAt) < Date.parse(latest.publishedAt)) {
+      updateMetadata(false);
+      return;
+    }
     if (edition && (edition.articles.length || edition.events?.length) && candidate.key !== activeReadingKey) {
       updateMetadata(false);
       pendingEdition = candidate;
@@ -727,5 +733,6 @@ function loadVisibleEdition() {
   if (!document.hidden && (!phone.matches || Date.now() - lastSuccessfulLoad >= 30_000)) void loadEdition();
 }
 document.addEventListener("visibilitychange", loadVisibleEdition);
+window.addEventListener("pageshow", event => { if (event.persisted) void loadEdition(); });
 setInterval(loadVisibleEdition, 5 * 60 * 1000);
 void loadEdition();

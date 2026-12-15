@@ -95,6 +95,11 @@ def observe(clock, worker_origin, activation=None, fetch=read, mirror=None):
         pass
     try:
         state = json.loads(fetch(STATE, 1024 * 1024))
+        latest = state.get("latestPublishedBySource")
+        if isinstance(latest, dict):
+            stamps = [at for value in latest.values() if (at := millis(value)) is not None and at <= clock]
+            if stamps:
+                measures["LatestStoryAgeMinutes"] = (clock - max(stamps)) / 60_000
         cycle = state.get("lastEffectiveCycle") or {}
         stamp = millis(cycle.get("at"))
         measures["CollectionHealthy"] = int(cycle.get("verification") == "exact-bundle" and stamp is not None
