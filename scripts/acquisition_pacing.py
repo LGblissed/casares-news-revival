@@ -215,6 +215,7 @@ class PublisherPacing:
             self.touched.pop(host, None)
         retry = None
         settle_safe = False
+        setup_failed = False
         try:
             result = self.request(url, single_request=True, **kwargs)
             if urlsplit(url).path == "/robots.txt" and result[0] == 200:
@@ -231,12 +232,17 @@ class PublisherPacing:
             if error.retry_after:
                 retry = aware(error.retry_after)
             settle_safe = error.settle_safe
+            setup_failed = (error.transport or {}).get("delivery") == "no-wire"
             raise
         finally:
             record = self.ledger[host]
             if settle_safe:
                 end, _ = self.now()
                 due = quiet_after(end, delay)
+                if setup_failed:
+                    # A failed detail request must not send the next queued
+                    # detail to the same origin during this collection window.
+                    due = max(due, add(self.start, SEND_WINDOW + CLOCK_MARGIN))
                 if retry and retry > end:
                     due = max(due, add(retry, CLOCK_MARGIN))
                 record = {"reserved": False, "at": end.isoformat(), "until": due.isoformat(), "delaySeconds": delay}

@@ -9,7 +9,7 @@ from functools import lru_cache
 import hashlib
 import html
 from html.parser import HTMLParser
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
 import os
 from pathlib import Path
@@ -22,7 +22,7 @@ import time
 import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener, getproxies
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -80,12 +80,13 @@ ISO_TIME = re.compile(
 class SourceError(Exception):
     """A source response cannot safely update the edition."""
 
-    def __init__(self, message, status="unavailable", retry_after=None, *, progress=None, settle_safe=False):
+    def __init__(self, message, status="unavailable", retry_after=None, *, progress=None, settle_safe=False, transport=None):
         super().__init__(message)
         self.status = status
         self.retry_after = retry_after
         self.progress = progress or {}
         self.settle_safe = settle_safe
+        self.transport = transport
 
 
 class PublisherDeferred(Exception):
@@ -775,45 +776,130 @@ class SameOriginRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         original, target = urlsplit(req.full_url), urlsplit(newurl)
         retry_after = header_retry_after(headers, strict=self.single_request)
+        transport = {"delivery": "redirect", "phase": "headers", "reason": f"http-{code}", "proxy": req.has_proxy()}
         if (target.scheme == original.scheme == "https" and target.netloc == original.netloc
                 and target.path.startswith("/suspended.page/")):
             if fp is not None:
                 fp.close()
             raise SourceError(f"publisher hosting suspension page (HTTP {code} redirect)",
-                              retry_after=retry_after, settle_safe=True)
+                              retry_after=retry_after, settle_safe=True, transport=transport)
         if (target.scheme != "https" or target.netloc != original.netloc
                 or (target.path, target.query) != (original.path, original.query)):
             if fp is not None:
                 fp.close()
             raise SourceError("redirect requires reviewing the feed configuration",
-                              retry_after=retry_after, settle_safe=True)
+                              retry_after=retry_after, settle_safe=True, transport=transport)
         if self.single_request:
             if fp is not None:
                 fp.close()
             raise SourceError("publisher redirect was stopped by the single-request policy",
-                              retry_after=retry_after, settle_safe=True)
+                              retry_after=retry_after, settle_safe=True, transport=transport)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _install_phase_tracking(opener, state):
+    def tracked_http(base, phase_state):
+        class _TrackedHTTP(base):
+            def connect(self):
+                phase_state["phase"] = "connect"
+                if self._tunnel_host:
+                    phase_state["tunnel"] = True
+                # Only the socket factory can prove that no connection was
+                # returned. connect() itself also includes TLS and proxy setup.
+                factory = getattr(self, "_create_connection", None)
+                if factory is None:
+                    return super().connect()
+
+                def open_socket(*args, **kwargs):
+                    try:
+                        return factory(*args, **kwargs)
+                    except OSError as error:
+                        phase_state["setup_error"] = error
+                        raise
+
+                self._create_connection = open_socket
+                try:
+                    super().connect()
+                finally:
+                    self._create_connection = factory
+
+            def send(self, data):
+                # HTTPConnection.send normally connects lazily. Separate that
+                # step so a direct DNS failure precedes any possible write.
+                if self.sock is None and self.auto_open:
+                    self.connect()
+                phase_state["wire_touched"] = True
+                phase_state["phase"] = "send"
+                return super().send(data)
+
+            def getresponse(self, *args, **kwargs):
+                phase_state["phase"] = "headers"
+                return super().getresponse(*args, **kwargs)
+        return _TrackedHTTP
+
+    class _TrackedHTTPSHandler(HTTPSHandler):
+        def https_open(self, req):
+            state["tracked"] = True
+            if req.has_proxy():
+                state["tunnel"] = True
+            return self.do_open(tracked_http(HTTPSConnection, state), req, context=self._context)
+
+    class _TrackedHTTPHandler(HTTPHandler):
+        def http_open(self, req):
+            state["tracked"] = True
+            if req.has_proxy():
+                state["tunnel"] = True
+            return self.do_open(tracked_http(HTTPConnection, state), req)
+
+    for index, handler in enumerate(opener.handlers):
+        if type(handler) is HTTPSHandler:
+            replacement = _TrackedHTTPSHandler(debuglevel=getattr(handler, "_debuglevel", 0), context=handler._context)
+            proto = "https"
+        elif type(handler) is HTTPHandler:
+            replacement = _TrackedHTTPHandler(debuglevel=getattr(handler, "_debuglevel", 0))
+            proto = "http"
+        else:
+            continue
+        replacement.add_parent(opener)
+        opener.handlers[index] = replacement
+        for mapping in (opener.handle_open, opener.process_request):
+            if proto in mapping:
+                mapping[proto] = [replacement if h is handler else h for h in mapping[proto]]
 
 
 def fetch(url, headers=None, limit=LIMIT, *, method="GET", single_request=False):
     opener = build_opener(SameOriginRedirect(single_request=single_request))
+    state = {"tracked": False, "phase": "pre-open", "wire_touched": False, "tunnel": False}
+    _install_phase_tracking(opener, state)
+    proxy_handlers = [h for h in opener.handlers if isinstance(h, ProxyHandler)]
+    proxy_configured = any(bool(getattr(h, "proxies", None)) for h in proxy_handlers) or (
+        not proxy_handlers and bool(getproxies())
+    )
     request = Request(url, method=method,
                       headers={"User-Agent": AGENT, "Accept-Encoding": "identity", **(headers or {})})
     for attempt in range(1 if single_request else 2):
         delay = 1
+        state.update(tracked=False, phase="pre-open", wire_touched=False, tunnel=False, setup_error=None)
         try:
             deadline = time.monotonic() + 12
             with opener.open(request, timeout=6) as response:
+                state["phase"] = "body"
                 chunks = bytearray()
                 while True:
                     block = response.read1(65536)
                     if not block:
                         if single_request and (getattr(response, "length", 0) or 0) > 0:
-                            raise SourceError("response ended before its declared length")
+                            raise SourceError("response ended before its declared length",
+                                              transport={"delivery": "uncertain", "phase": "body",
+                                                         "reason": "incomplete-body",
+                                                         "proxy": proxy_configured or state["tunnel"] or request.has_proxy()})
                         return response.status, response.headers, bytes(chunks)
                     chunks.extend(block)
                     if len(chunks) > limit or time.monotonic() >= deadline:
-                        raise SourceError("response exceeded size or time budget")
+                        raise SourceError("response exceeded size or time budget",
+                                          transport={"delivery": "uncertain", "phase": "body",
+                                                     "reason": "budget-exceeded",
+                                                     "proxy": proxy_configured or state["tunnel"] or request.has_proxy()})
         except HTTPError as error:
             with error:
                 status = error.code
@@ -823,19 +909,43 @@ def fetch(url, headers=None, limit=LIMIT, *, method="GET", single_request=False)
             if single_request or status not in {429, 500, 502, 503, 504} or retry_after not in {None, "0", "1", "2"}:
                 retry_at = header_retry_after(error.headers, strict=single_request)
                 raise SourceError(f"HTTP {status}", "blocked" if status in {401, 403, 451} else "unavailable",
-                                  retry_at, settle_safe=True) from error
+                                  retry_at, settle_safe=True,
+                                  transport={"delivery": "completed", "phase": "headers", "reason": f"http-{status}",
+                                             "proxy": proxy_configured or state["tunnel"] or request.has_proxy()}) from error
             failure = f"HTTP {status}"
+            transport = {"delivery": "completed", "phase": "headers", "reason": f"http-{status}",
+                         "proxy": proxy_configured or state["tunnel"] or request.has_proxy()}
             if retry_after is not None:
                 delay = int(retry_after)
         except (URLError, OSError, HTTPException) as error:
-            if single_request and isinstance(getattr(error, "reason", error), socket.gaierror):
-                raise SourceError("publisher DNS resolution failed", settle_safe=True) from error
-            failure = type(error).__name__
+            cause = getattr(error, "reason", error)
+            cause_name = type(cause).__name__
+            proxy_used = proxy_configured or state["tunnel"] or request.has_proxy()
+            phase = state["phase"] if state["tracked"] else "unknown"
+            if (single_request and state["tracked"] and not state["wire_touched"]
+                    and phase == "connect" and not proxy_used and isinstance(cause, OSError)
+                    and cause is state["setup_error"]):
+                dns = isinstance(cause, socket.gaierror)
+                raise SourceError(
+                    "publisher DNS resolution failed" if dns else "publisher socket setup failed",
+                    settle_safe=True,
+                    transport={"delivery": "no-wire", "phase": "dns" if dns else "tcp",
+                               "reason": cause_name, "proxy": False},
+                ) from error
+            transport = {"delivery": "uncertain", "phase": phase, "reason": cause_name, "proxy": proxy_used}
+            if isinstance(getattr(cause, "errno", None), int):
+                transport["errno"] = cause.errno
+            failure = (f"{type(error).__name__} ({cause_name}, phase={phase})" if cause is not error
+                       else f"{type(error).__name__} (phase={phase})")
         except ValueError as error:
-            raise SourceError("malformed HTTP response or redirect", "invalid") from error
+            raise SourceError("malformed HTTP response or redirect", "invalid",
+                              transport={"delivery": "uncertain",
+                                         "phase": state["phase"] if state["tracked"] else "unknown",
+                                         "reason": "ValueError",
+                                         "proxy": proxy_configured or state["tunnel"] or request.has_proxy()}) from error
         if not single_request and attempt == 0:
             time.sleep(delay)
-    raise SourceError(failure)
+    raise SourceError(failure, transport=transport)
 
 
 def retry_time(value, *, now=None, strict=False):
@@ -1009,12 +1119,16 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None, publisher
         try:
             status, _, body = request(urljoin(source["url"], "/robots.txt"), limit=256_000)
         except SourceError as error:
-            raise SourceError(f"robots check: {error}", error.status, error.retry_after) from error
+            raise SourceError(f"robots check: {error}", error.status, error.retry_after,
+                              settle_safe=error.settle_safe, transport=error.transport) from error
         if status == 200:
             if body.lstrip().startswith(b"<"):
-                raise SourceError("invalid robots response", "invalid")
+                raise SourceError("invalid robots response", "invalid", settle_safe=True,
+                                  transport={"delivery": "completed", "phase": "body",
+                                             "reason": "invalid-robots-html", "bytes": len(body)})
         elif status not in {404, 410}:
-            raise SourceError(f"robots returned HTTP {status}")
+            raise SourceError(f"robots returned HTTP {status}", settle_safe=True,
+                              transport={"delivery": "completed", "phase": "headers", "reason": f"http-{status}"})
         robots_checked = checked
         robots = body if status == 200 else b""
     if not robots_allows(robots, source["feed"]):
@@ -1047,11 +1161,29 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None, publisher
                               "validators": previous.get("validators", {}) if same_feed else {}}
             raise
         except SourceError as error:
-            raise SourceError(f"feed request: {error}", error.status, error.retry_after) from error
+            progress = dict(error.progress)
+            if robots_due:
+                progress.update({
+                    "feed": source["feed"],
+                    "robotsChecked": robots_checked,
+                    "robotsRules": robots.decode("utf-8-sig", errors="replace"),
+                    "validators": previous.get("validators", {}) if same_feed else {},
+                })
+            raise SourceError(f"feed request: {error}", error.status, error.retry_after,
+                              progress=progress or None, settle_safe=error.settle_safe,
+                              transport=error.transport) from error
         cached_response = (status == 304 and same_feed and current_context and previous.get("lastSuccess")
                            and (validators or (not ruta5 and recheck and previous.get("validators"))))
         if status != 200 and not cached_response:
-            raise SourceError(f"feed returned HTTP {status}", "blocked" if status == 410 else "unavailable")
+            progress = {
+                "feed": source["feed"],
+                "robotsChecked": robots_checked,
+                "robotsRules": robots.decode("utf-8-sig", errors="replace"),
+                "validators": previous.get("validators", {}) if same_feed else {},
+            } if robots_due else None
+            raise SourceError(f"feed returned HTTP {status}", "blocked" if status == 410 else "unavailable",
+                              progress=progress, settle_safe=True,
+                              transport={"delivery": "completed", "phase": "headers", "reason": f"http-{status}"})
     if cached_response and not contextual and not ruta5:
         result = {**previous, "lastSuccess": checked, "status": "unchanged", "robotsChecked": robots_checked,
                   "robotsRules": robots.decode("utf-8-sig", errors="replace")}
@@ -1238,6 +1370,9 @@ def collect(sources, previous, now, request=fetch, *, scheduled=False, clock=Non
             if error.retry_after:
                 result["retryAfter"] = error.retry_after
             metrics["error"] = str(error)
+            if error.transport:
+                metrics["transport"] = error.transport
+            metrics["settleSafe"] = error.settle_safe
         result["lastAttempt"] = attempted_at.isoformat()
         if lane and publisher_delay is not None and publisher_delay(source) != 0:
             result["publisherLane"] = lane
