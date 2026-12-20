@@ -18,7 +18,7 @@ from urllib.response import addinfourl
 
 import edition
 from scripts import production
-from scripts.acquisition_pacing import CLOCK_MARGIN, PublisherPacing, pacing_policy
+from scripts.acquisition_pacing import CLOCK_MARGIN, MAX_HOLD, PublisherPacing, pacing_policy
 
 
 NOW = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
@@ -132,14 +132,16 @@ class PublisherPacingTests(unittest.TestCase):
                 # No final checkpoint was saved. A restarted runner can only see the reservation.
                 durable = reserve.call_args.args[0]
                 first_retry = NOW + timedelta(hours=8)
-                restarted = self.gate(Clock(first_retry), Mock(), wire, ledger=durable)
+                restarted = self.gate(Clock(NOW + timedelta(hours=3)), Mock(), wire, ledger=durable)
                 with self.assertRaises(edition.PublisherDeferred) as deferred:
                     restarted.send(BASE["feed"])
                 self.assertEqual(deferred.exception.reason, "origin-crash-hold")
                 wire.assert_called_once()
-                with self.assertRaises(edition.PublisherDeferred):
-                    self.gate(Clock(NOW + timedelta(days=30)), Mock(), wire, ledger=durable).send(BASE["feed"])
-                # The only release is an independently reconciled, durable result. Time alone is insufficient.
+                # An interrupted request is not repeated within MAX_HOLD; after it, the origin resumes on its own.
+                released = Mock(return_value=(304, {}, b""))
+                self.gate(Clock(NOW + MAX_HOLD + timedelta(minutes=1)), Mock(), released, ledger=durable).send(BASE["feed"])
+                released.assert_called_once()
+                # A reconciled, durable result still releases it earlier.
                 reconciled = {"fixture.test": {"reserved": False, "at": NOW.isoformat(),
                                                "until": first_retry.isoformat(), "delaySeconds": 0}}
                 recovered_wire = Mock(return_value=(304, {}, b""))
@@ -234,7 +236,7 @@ class PublisherPacingTests(unittest.TestCase):
         self.assertEqual(error.exception.due, (NOW + timedelta(hours=2) + CLOCK_MARGIN).isoformat())
         wire.assert_called_once()
 
-    def test_invalid_empty_duplicate_and_overflow_retry_after_never_expire_by_clock(self):
+    def test_invalid_empty_duplicate_and_overflow_retry_after_hold_until_max_hold(self):
         for values in (["eventually"], [""], ["0", "233"], ["9" * 64]):
             with self.subTest(values=values):
                 headers = Message()
@@ -243,11 +245,14 @@ class PublisherPacingTests(unittest.TestCase):
                 wire = Mock(return_value=(304, headers, b""))
                 first = self.gate(Clock(), Mock(), wire)
                 first.send(BASE["feed"])
-                restarted = self.gate(Clock(NOW + timedelta(days=300)), Mock(), wire, ledger=first.finish())
+                restarted = self.gate(Clock(NOW + timedelta(hours=1)), Mock(), wire, ledger=first.finish())
                 with self.assertRaises(edition.PublisherDeferred) as deferred:
                     restarted.send(BASE["feed"])
                 self.assertEqual(deferred.exception.reason, "policy-unknown")
                 wire.assert_called_once()
+                resumed = self.gate(Clock(NOW + MAX_HOLD + CLOCK_MARGIN), Mock(), wire, ledger=first.finish())
+                resumed.send(BASE["feed"])
+                self.assertEqual(wire.call_count, 2)
 
     def test_incomplete_http_response_keeps_a_hold_in_same_cycle_and_after_restart(self):
         class LostResponse(HTTPSHandler):
@@ -260,13 +265,16 @@ class PublisherPacingTests(unittest.TestCase):
             with self.assertRaises(edition.SourceError):
                 first.send(BASE["feed"])
         self.assertTrue(first.finish()["fixture.test"]["reserved"])
-        wire = Mock()
-        later = self.gate(Clock(NOW + timedelta(days=365)), Mock(), wire, ledger=first.finish())
+        wire = Mock(return_value=(304, {}, b""))
+        later = self.gate(Clock(NOW + timedelta(hours=1)), Mock(), wire, ledger=first.finish())
         for gate in (first, later):
             with self.assertRaises(edition.PublisherDeferred) as blocked:
                 gate.send(BASE["feed"])
             self.assertEqual(blocked.exception.reason, "origin-crash-hold")
         wire.assert_not_called()
+        resumed = self.gate(Clock(NOW + MAX_HOLD + timedelta(minutes=1)), Mock(), wire, ledger=first.finish())
+        resumed.send(BASE["feed"])
+        wire.assert_called_once()
 
     def test_process_kill_after_real_loopback_request_holds_after_restart(self):
         sent, release = Event(), Event()
@@ -315,7 +323,7 @@ except PublisherDeferred as held:
             self.assertTrue(json.loads(path.read_bytes())["fixture.test"]["reserved"])
             child.kill()
             child.communicate(timeout=5)
-            resumed = subprocess.run([*command, (NOW + timedelta(days=365)).isoformat()], cwd=edition.ROOT,
+            resumed = subprocess.run([*command, (NOW + timedelta(hours=1)).isoformat()], cwd=edition.ROOT,
                                      timeout=7, capture_output=True, text=True, check=True)
             self.assertEqual(resumed.stdout.strip(), "origin-crash-hold")
             self.assertEqual(requests, ["/publishers"])

@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import edition
 from scripts import production
-from scripts.acquisition_pacing import LEGACY_ROBOTS, STOP, PublisherPacing
+from scripts.acquisition_pacing import KNOWN_FLOORS, LEGACY_ROBOTS, STOP, PublisherPacing
 from scripts.monitor import monitor
 
 NOW = datetime(2026, 12, 16, 5, tzinfo=UTC)
@@ -75,50 +75,45 @@ class DailyFreshness(TestCase):
         self.assertTrue(edition.selected_record(observations[url]))
         wire.assert_called_once()
 
-    def test_recovery_only_through_robots_and_preserves_delay(self):
+    def test_legacy_open_ended_holds_expire_and_keep_known_delay(self):
         for source in [HOY, TORO, SOURCES["municipalidad"]]:
             host = urlsplit(source["url"]).netloc
             at, reserved, delay = LEGACY_ROBOTS[host]
             ledger = {host: dict(at=at, reserved=reserved, until=STOP.isoformat(), delaySeconds=delay)}
             previous = {source["id"]: dict(feed=source["feed"])}
-            robot = source["url"] + "robots.txt"
-            wire = Mock(return_value=(200, {}, b"User-agent: *"))
+            wire = Mock(return_value=(304, {}, b""))
             gate = PublisherPacing([source], previous, ledger, Mock(), clock=lambda: NOW, request=wire)
-            with self.assertRaises(edition.PublisherDeferred):
-                gate.send(source["feed"])
-            gate.send(robot)
-            self.assertFalse(gate.finish()[host]["reserved"])
-            if source is not TORO:
-                with self.assertRaises(edition.PublisherDeferred):
-                    gate.send(source["feed"])
+            gate.send(source["feed"])
             wire.assert_called_once()
-            previous[source["id"]]["retryAfter"] = (NOW + timedelta(days=7)).isoformat()
-            gate = PublisherPacing([source], previous, ledger, Mock(), clock=lambda: NOW, request=wire)
-            with self.assertRaises(edition.PublisherDeferred):
-                gate.send(robot)
-            wire.assert_called_once()
+            settled = gate.finish()[host]
+            self.assertFalse(settled["reserved"])
+            self.assertNotEqual(settled["until"], STOP.isoformat())
+            self.assertEqual(settled["delaySeconds"], delay if delay is not None else KNOWN_FLOORS.get(host, 0))
 
-    def test_invalid_html_rechecks_only_policy_and_never_shortens_retry(self):
+    def test_html_robots_keeps_policy_and_never_shortens_a_valid_retry(self):
         host = "portaleltoro.com"
-        prior = {TORO["id"]: dict(feed=TORO["feed"])}
         url = TORO["url"] + "robots.txt"
+        rules = "User-agent: *\nCrawl-delay: 20\n"
+        prior = {TORO["id"]: dict(feed=TORO["feed"], robotsRules=rules)}
         for headers in [{}, {"Retry-After": "604800"}, {"Retry-After": "invalid"}]:
-            wire = Mock(return_value=(200, headers, b"<html>"))
-            first = PublisherPacing([TORO], prior, {}, Mock(), clock=lambda: NOW, request=wire)
-            first.send(url)
-            later = PublisherPacing([TORO], prior, first.finish(), Mock(),
-                                    clock=lambda: NOW + timedelta(days=2), request=wire)
-            with self.assertRaises(edition.PublisherDeferred):
-                later.send(TORO["feed"])
-            if headers:
-                with self.assertRaises(edition.PublisherDeferred):
-                    later.send(url)
-                if headers["Retry-After"].isdigit():
+            with self.subTest(headers=headers):
+                wire = Mock(return_value=(200, headers, b"<html>"))
+                first = PublisherPacing([TORO], prior, {}, Mock(), clock=lambda: NOW, request=wire)
+                first.send(url)
+                # A challenge page is not a policy: the crawl delay from the last valid rules stays.
+                self.assertEqual(first.finish()[host]["delaySeconds"], 20)
+                later = PublisherPacing([TORO], prior, first.finish(), Mock(),
+                                        clock=lambda: NOW + timedelta(days=2), request=wire)
+                if headers.get("Retry-After", "").isdigit():
+                    # A valid seven-day Retry-After is honoured in full.
+                    with self.assertRaises(edition.PublisherDeferred):
+                        later.send(TORO["feed"])
                     after = PublisherPacing([TORO], prior, first.finish(), Mock(),
                                             clock=lambda: NOW + timedelta(days=8), request=wire)
                     after.send(url)
-            else:
-                later.send(url)
+                else:
+                    # No hold, or an unreadable Retry-After, does not outlast MAX_HOLD.
+                    later.send(TORO["feed"])
 
     def test_new_deployment_does_not_refresh_the_news_clock(self):
         story = dict(url="a", via="feed", source="online", published=(NOW - timedelta(hours=26)).isoformat())

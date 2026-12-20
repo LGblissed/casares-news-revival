@@ -260,7 +260,18 @@ def current_article(item, source, now):
     return item.get("kind", source.get("kind")) != "notice" or words(item["title"]) not in GENERIC_NOTICES
 
 
+def html_page(body):
+    """True for an HTML document, such as a firewall challenge served in place of a feed or robots.txt."""
+    head = body[:1024].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    return head.startswith((b"<!doctype html", b"<html")) or (head.startswith(b"<") and b"<html" in head)
+
+
 def parse_feed(body, source, now, selection=None, observations=None, *, via=None, channel_only=False, seen=None):
+    # A firewall or challenge page is a temporary refusal, not a malformed feed.
+    if html_page(body):
+        raise SourceError("publisher returned an HTML page instead of the feed", "unavailable", settle_safe=True,
+                          transport={"delivery": "completed", "phase": "body", "reason": "html-instead-of-feed",
+                                     "bytes": len(body)})
     # Feeds have no need for doctypes. Reject entity declarations before parsing,
     # including documents with null-padded UTF-16/32 markup.
     if re.search(rb"<!\s*(DOCTYPE|ENTITY)\b", body.replace(b"\0", b""), re.I):
@@ -1125,21 +1136,32 @@ def refresh_source(source, previous, now, request=fetch, *, seen=None, publisher
     robots_due = (not robots_checked or (needs_robots_rules and "robotsRules" not in previous)
                   or now - datetime.fromisoformat(robots_checked) >= timedelta(minutes=source.get("robotsMinutes", 0)))
     if robots_due:
+        # RFC 9309 lets a crawler keep its last valid robots.txt while the file
+        # cannot be read. Without one, the refusal is reported and retried later.
+        cached_rules = same_feed and isinstance(previous.get("robotsRules"), str)
+        refusal = None
         try:
             status, _, body = request(urljoin(source["url"], "/robots.txt"), limit=256_000)
         except SourceError as error:
-            raise SourceError(f"robots check: {error}", error.status, error.retry_after,
-                              settle_safe=error.settle_safe, transport=error.transport) from error
-        if status == 200:
-            if body.lstrip().startswith(b"<"):
-                raise SourceError("invalid robots response", "invalid", settle_safe=True,
-                                  transport={"delivery": "completed", "phase": "body",
-                                             "reason": "invalid-robots-html", "bytes": len(body)})
-        elif status not in {404, 410}:
-            raise SourceError(f"robots returned HTTP {status}", settle_safe=True,
-                              transport={"delivery": "completed", "phase": "headers", "reason": f"http-{status}"})
-        robots_checked = checked
-        robots = body if status == 200 else b""
+            if not cached_rules or error.status == "blocked":
+                raise SourceError(f"robots check: {error}", error.status, error.retry_after,
+                                  settle_safe=error.settle_safe, transport=error.transport) from error
+            refusal = str(error)
+        else:
+            if status == 200 and html_page(body):
+                refusal = "HTML page"
+                if not cached_rules:
+                    raise SourceError("robots check: publisher returned an HTML page", "unavailable", settle_safe=True,
+                                      transport={"delivery": "completed", "phase": "body",
+                                                 "reason": "invalid-robots-html", "bytes": len(body)})
+            elif status not in {200, 404, 410}:
+                refusal = f"HTTP {status}"
+                if not cached_rules:
+                    raise SourceError(f"robots returned HTTP {status}", settle_safe=True,
+                                      transport={"delivery": "completed", "phase": "headers", "reason": f"http-{status}"})
+        if refusal is None:
+            robots_checked = checked
+            robots = body if status == 200 else b""
     if not robots_allows(robots, source["feed"]):
         raise SourceError("feed access disallowed by robots.txt", "blocked", progress={
             "feed": source["feed"], "robotsChecked": robots_checked,

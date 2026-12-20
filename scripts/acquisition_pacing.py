@@ -12,6 +12,11 @@ from edition import PublisherDeferred, SourceError, fetch, header_retry_after
 KNOWN_FLOORS = {"casareshoy.com.ar": 3600, "casares.gob.ar": 1200}
 KNOWN_WINDOWS = {"casares.gob.ar": (180, 720)}
 CLOCK_MARGIN = timedelta(minutes=2)
+# An open-ended hold (lost response, unreadable Retry-After, unknown policy)
+# becomes an ordinary pause after this long, so no publisher stays parked
+# until a person clears it. Six hours is longer than any Retry-After these
+# publishers have sent and still allows recovery the same day.
+MAX_HOLD = timedelta(hours=6)
 SEND_WINDOW = timedelta(minutes=5)
 STOP = datetime.max.replace(tzinfo=timezone.utc)
 # Run 48968899385 logged two transport errors and one HTML response to
@@ -110,6 +115,22 @@ def quiet_after(at, seconds):
     return STOP if seconds is None else add(at, timedelta(seconds=seconds) + (CLOCK_MARGIN if seconds else timedelta()))
 
 
+def expire_holds(ledger, now):
+    """Turn open-ended holds older than MAX_HOLD into ordinary, already elapsed pauses."""
+    settled = {}
+    for host, entry in ledger.items():
+        if entry.get("until") == STOP.isoformat() and now - aware(entry["at"]) >= MAX_HOLD:
+            delay = entry.get("delaySeconds")
+            if delay is None:
+                delay = entry.get("priorDelay")
+            if delay is None:
+                delay = KNOWN_FLOORS.get(host, 0)
+            entry = {"reserved": False, "at": entry["at"], "until": add(aware(entry["at"]), MAX_HOLD).isoformat(),
+                     "delaySeconds": delay, "expiredHold": True}
+        settled[host] = entry
+    return settled
+
+
 def validate_ledger(ledger, now):
     if not isinstance(ledger, dict) or len(ledger) > 64:
         raise ValueError("invalid durable publisher pacing ledger")
@@ -132,7 +153,7 @@ class PublisherPacing:
         self.clock, self.timer, self.request, self.reserve = clock, timer, request, reserve
         self.start, self.started = clock(), timer()
         validate_ledger(ledger, self.start)
-        self.ledger = dict(ledger)
+        self.ledger = expire_holds(ledger, self.start)
         self.lock = Lock()
         self.delays, self.windows, self.legacy, self.retry_after, self.touched = {}, {}, {}, {}, {}
         self.active = set()
@@ -243,10 +264,9 @@ class PublisherPacing:
         try:
             result = self.request(url, single_request=True, **kwargs)
             if urlsplit(url).path == "/robots.txt" and result[0] == 200:
-                if result[2].lstrip().startswith(b"<"):
-                    robots_fault = True
-                    self.delays[host] = None
-                else:
+                # An HTML page in place of robots.txt is a challenge or error page,
+                # not a policy: keep the pacing learned from the last valid rules.
+                if not result[2].lstrip().startswith(b"<"):
                     self.set_policy(host, result[2], delay)
                 delay = self.delays[host]
             if deadline := header_retry_after(result[1], now=self.now()[0], strict=True):

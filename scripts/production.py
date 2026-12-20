@@ -292,8 +292,14 @@ def health(active, states, portal_failures, now):
         elapsed = now - datetime.fromisoformat(last) if last else None
         age = f"{elapsed.total_seconds() / 3600:.1f}h" if elapsed is not None else "no recorded success"
         count = state.get("failures", 0)
-        limit = timedelta(minutes=max(24 * 60, source.get("minutes", 30) * 3))
-        if count >= 3 or (elapsed is not None and elapsed > limit):
+        # Publishers refuse some GitHub runners and not others, so refusals are
+        # routine: they become an incident after two dark days or eight failures in
+        # a row (about two days of real runs). A response the parser cannot read
+        # ("invalid") means the publisher changed its layout and needs a person
+        # sooner, after three.
+        limit = timedelta(minutes=max(48 * 60, source.get("minutes", 30) * 3))
+        if (count >= 8 or (state["status"] == "invalid" and count >= 3)
+                or (elapsed is not None and elapsed > limit)):
             incidents.add(key)
         lines.append(f"- {key}: {state['status']}, last attempt {state.get('lastAttempt') or 'none'}, "
                      f"last valid or partial response {last or 'none'} ({age}), "
