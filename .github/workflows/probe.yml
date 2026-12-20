@@ -16,29 +16,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.14'
-      - name: Replay production fetch()
+      - name: Dump the HTML returned in place of RSS
         shell: python
         run: |
-          import sys, time; sys.path.insert(0, ".")
+          import sys; sys.path.insert(0, ".")
           from edition import fetch, SourceError
-          ACC = "application/rss+xml, application/atom+xml, application/xml, text/xml"
-          V = {"https://casareshoy.com.ar/feed/": {"If-None-Match": '"44a644480ac2e272bd43d85bc308583f"', "If-Modified-Since": "Tue, 08 Dec 2026 15:39:02 GMT"},
-               "https://portaleltoro.com/feed/": {"If-None-Match": '"45d12d2d63d3804a1dc4879075b03913"', "If-Modified-Since": "Mon, 14 Dec 2026 15:34:46 GMT"},
-               "https://casaresmultimedios.com/category/locales/feed/": {},
-               "https://casaresonline.com.ar/feed/": {}}
-          profiles = {"prod-exact": lambda u: {"Accept": ACC, **V[u]},
-                      "prod-accept-novalidators": lambda u: {"Accept": ACC},
-                      "accept-with-wildcard": lambda u: {"Accept": ACC + ", */*;q=0.1", **V[u]},
-                      "no-accept": lambda u: dict(V[u])}
-          print(sys.version)
-          for rnd in range(2):
-              for url in V:
-                  for name, mk in profiles.items():
-                      try:
-                          st, hd, body = fetch(url, headers=mk(url), single_request=True)
-                          kind = "RSS" if b"<rss" in body[:400] else ("EMPTY" if not body else "HTML/OTHER")
-                          print(f"PROBE r{rnd} {st} {kind:10} | {name:24} | {url} | ct={hd.get('content-type')}")
-                      except SourceError as x:
-                          print(f"PROBE r{rnd} ERR {x} | {name:24} | {url} | {x.transport}")
-                      time.sleep(2)
-              time.sleep(15)
+          for url in ["https://casareshoy.com.ar/feed/", "https://casaresmultimedios.com/category/locales/feed/"]:
+              try:
+                  st, hd, body = fetch(url, single_request=True)
+              except SourceError as x:
+                  print("ERR", x); continue
+              print("=====", url, st); print(str(hd)); print(body.decode("utf-8", "replace")[:6000])
