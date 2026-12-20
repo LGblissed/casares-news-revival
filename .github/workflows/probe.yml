@@ -9,39 +9,35 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Fetch feeds with three header profiles
+      - name: Inspect what answers for each publisher
         shell: python
         run: |
-          import time, urllib.request as u, urllib.error as e
-          urls = ["https://casareshoy.com.ar/feed/", "https://casaresmultimedios.com/category/locales/feed/",
-                  "https://portaleltoro.com/feed/"]
-          V = {"https://casareshoy.com.ar/feed/": ('"44a644480ac2e272bd43d85bc308583f"', "Tue, 08 Dec 2026 15:39:02 GMT"),
-               "https://portaleltoro.com/feed/": ('"45d12d2d63d3804a1dc4879075b03913"', "Mon, 14 Dec 2026 15:34:46 GMT"),
-               "https://casaresmultimedios.com/category/locales/feed/": ('"x"', "Fri, 20 Nov 2026 17:42:05 GMT")}
-          base = {"User-Agent": "CasaresNews/1.0 (headline index)", "Accept-Encoding": "identity"}
-          profiles = {
-            "current": {"User-Agent": "CasaresNews/1.0 (headline index)", "Accept-Encoding": "identity"},
-            "current+accept": {"User-Agent": "CasaresNews/1.0 (+https://github.com/LGblissed/casares-news-revival)",
-                               "Accept": "application/rss+xml, application/xml;q=0.9, text/html;q=0.8, */*;q=0.5",
-                               "Accept-Language": "es-AR,es;q=0.9", "Accept-Encoding": "identity"},
-            "browser": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
-                        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                        "Accept-Language": "es-AR,es;q=0.9", "Accept-Encoding": "identity"},
-          }
-          try: print("runner IP:", u.urlopen("https://api.ipify.org", timeout=10).read().decode())
-          except Exception as x: print("ip lookup failed", x)
-          for url in urls:
-              etag, ims = V[url]
-              profiles = {"plain": base, "if-none-match": {**base, "If-None-Match": etag},
-                          "if-modified-since": {**base, "If-Modified-Since": ims},
-                          "both-validators": {**base, "If-None-Match": etag, "If-Modified-Since": ims},
-                          "burst-plain-0s": base}
-              for name, h in profiles.items():
+          import socket, time, urllib.request as u, urllib.error as e
+          H = {"User-Agent": "CasaresNews/1.0 (headline index)", "Accept-Encoding": "identity"}
+          for ip_url in ["https://api.ipify.org"]:
+              try: print("runner IP:", u.urlopen(ip_url, timeout=10).read().decode())
+              except Exception as x: print("ip lookup failed", x)
+          print(open("/etc/resolv.conf").read())
+          hosts = ["casareshoy.com.ar", "casaresmultimedios.com", "portaleltoro.com", "casaresonline.com.ar", "noticiasruta5.com"]
+          for h in hosts:
+              try: print("DNS", h, sorted({a[4][0] for a in socket.getaddrinfo(h, 443)}))
+              except Exception as x: print("DNS", h, "ERR", x)
+          urls = ["https://casareshoy.com.ar/feed/", "https://casaresonline.com.ar/feed/",
+                  "https://casaresmultimedios.com/category/locales/feed/", "https://portaleltoro.com/feed/"]
+          dumped = False
+          for rnd in range(3):
+              for url in urls:
                   try:
-                      r = u.urlopen(u.Request(url, headers=h), timeout=10); code, hd, body = r.status, r.headers, r.read(300)
+                      r = u.urlopen(u.Request(url, headers=H), timeout=10); code, hd, body = r.status, r.headers, r.read(4000)
                   except e.HTTPError as x:
-                      code, hd, body = x.code, x.headers, x.read(300)
+                      code, hd, body = x.code, x.headers, x.read(4000)
                   except Exception as x:
                       code, hd, body = "ERR", {}, str(x).encode()
-                  print(f"PROBE {code} | {name:15} | {url} | server={hd.get('server')} ct={hd.get('content-type')} | {body[:120]!r}")
-                  time.sleep(0 if name.startswith("both") else 2)
+                  kind = "RSS" if b"<rss" in body[:400] else ("HTML" if b"<html" in body[:400].lower() else "OTHER")
+                  print(f"PROBE r{rnd} {code} {kind} | {url} | server={hd.get('server')} ct={hd.get('content-type')} via={hd.get('via')} cf={hd.get('cf-ray')}")
+                  if kind != "RSS" and not dumped:
+                      dumped = True
+                      print("---- HEADERS ----"); print(str(hd))
+                      print("---- BODY ----"); print(body.decode("utf-8", "replace"))
+                  time.sleep(3)
+              time.sleep(20)
