@@ -1,0 +1,39 @@
+name: Probe publisher access
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fetch feeds with three header profiles
+        shell: python
+        run: |
+          import time, urllib.request as u, urllib.error as e
+          urls = ["https://casareshoy.com.ar/feed/", "https://casaresmultimedios.com/category/locales/feed/",
+                  "https://portaleltoro.com/feed/", "https://portaleltoro.com/robots.txt",
+                  "https://noticiasruta5.com/seccion/carlos-casares/"]
+          profiles = {
+            "current": {"User-Agent": "CasaresNews/1.0 (headline index)", "Accept-Encoding": "identity"},
+            "current+accept": {"User-Agent": "CasaresNews/1.0 (+https://github.com/LGblissed/casares-news-revival)",
+                               "Accept": "application/rss+xml, application/xml;q=0.9, text/html;q=0.8, */*;q=0.5",
+                               "Accept-Language": "es-AR,es;q=0.9", "Accept-Encoding": "identity"},
+            "browser": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+                        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                        "Accept-Language": "es-AR,es;q=0.9", "Accept-Encoding": "identity"},
+          }
+          try: print("runner IP:", u.urlopen("https://api.ipify.org", timeout=10).read().decode())
+          except Exception as x: print("ip lookup failed", x)
+          for url in urls:
+              for name, h in profiles.items():
+                  try:
+                      r = u.urlopen(u.Request(url, headers=h), timeout=10); code, hd, body = r.status, r.headers, r.read(300)
+                  except e.HTTPError as x:
+                      code, hd, body = x.code, x.headers, x.read(300)
+                  except Exception as x:
+                      code, hd, body = "ERR", {}, str(x).encode()
+                  print(f"PROBE {code} | {name:15} | {url} | server={hd.get('server')} ct={hd.get('content-type')} | {body[:120]!r}")
+                  time.sleep(2)
