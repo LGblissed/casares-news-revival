@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-20 · On-time starts
+
+- Added a Cloudflare Worker (`scripts/trigger/`) that starts the workflow at :13 and :43 UTC through `workflow_dispatch`, because GitHub starts only a few scheduled runs a day. GitHub's schedule remains as a backup; slot claims prevent double collection.
+
 ## 2026-12-20 · Transient publisher refusals
 
 - Some publishers answer certain GitHub runners with HTTP 415, a challenge page or a rate limit, and answer others normally. A refusal now costs one run instead of days.
