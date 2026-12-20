@@ -14,8 +14,11 @@ jobs:
         run: |
           import time, urllib.request as u, urllib.error as e
           urls = ["https://casareshoy.com.ar/feed/", "https://casaresmultimedios.com/category/locales/feed/",
-                  "https://portaleltoro.com/feed/", "https://portaleltoro.com/robots.txt",
-                  "https://noticiasruta5.com/seccion/carlos-casares/"]
+                  "https://portaleltoro.com/feed/"]
+          V = {"https://casareshoy.com.ar/feed/": ('"44a644480ac2e272bd43d85bc308583f"', "Tue, 08 Dec 2026 15:39:02 GMT"),
+               "https://portaleltoro.com/feed/": ('"45d12d2d63d3804a1dc4879075b03913"', "Mon, 14 Dec 2026 15:34:46 GMT"),
+               "https://casaresmultimedios.com/category/locales/feed/": ('"x"', "Fri, 20 Nov 2026 17:42:05 GMT")}
+          base = {"User-Agent": "CasaresNews/1.0 (headline index)", "Accept-Encoding": "identity"}
           profiles = {
             "current": {"User-Agent": "CasaresNews/1.0 (headline index)", "Accept-Encoding": "identity"},
             "current+accept": {"User-Agent": "CasaresNews/1.0 (+https://github.com/LGblissed/casares-news-revival)",
@@ -28,6 +31,11 @@ jobs:
           try: print("runner IP:", u.urlopen("https://api.ipify.org", timeout=10).read().decode())
           except Exception as x: print("ip lookup failed", x)
           for url in urls:
+              etag, ims = V[url]
+              profiles = {"plain": base, "if-none-match": {**base, "If-None-Match": etag},
+                          "if-modified-since": {**base, "If-Modified-Since": ims},
+                          "both-validators": {**base, "If-None-Match": etag, "If-Modified-Since": ims},
+                          "burst-plain-0s": base}
               for name, h in profiles.items():
                   try:
                       r = u.urlopen(u.Request(url, headers=h), timeout=10); code, hd, body = r.status, r.headers, r.read(300)
@@ -36,4 +44,4 @@ jobs:
                   except Exception as x:
                       code, hd, body = "ERR", {}, str(x).encode()
                   print(f"PROBE {code} | {name:15} | {url} | server={hd.get('server')} ct={hd.get('content-type')} | {body[:120]!r}")
-                  time.sleep(2)
+                  time.sleep(0 if name.startswith("both") else 2)
