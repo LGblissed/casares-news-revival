@@ -115,6 +115,8 @@ class RecoveryTests(unittest.TestCase):
                 return 200, {}, b"User-agent: *\nAllow: /"
             return 200, {}, feed([row, row])
         sources = [s for s in SOURCES if s["id"] in self.state["collectors"]]
+        for other in ("casareshoy.com.ar", "casares.gob.ar"):  # keep the other holds within MAX_HOLD
+            self.state["publisherPacing"][other]["at"] = (NOW - timedelta(hours=1)).isoformat()
         gate = PublisherPacing(sources, self.state["collectors"], self.state["publisherPacing"],
                                Mock(), clock=lambda: NOW, request=wire)
         seed = edition.read_json(ROOT / "data/seed.json")
@@ -134,7 +136,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(health["sourceHealth"]["municipalidad"]["holdReason"], "policy-unknown")
         self.assertNotIn("lastEffectiveCycle", health)
 
-    def test_html_after_review_reinstates_unknown_without_feed_or_repeat(self):
+    def test_html_after_review_keeps_cached_rules_and_delay(self):
         host = "casares.gob.ar"
         start = NOW.replace(hour=7)
         self.apply(recovery.plan(PARENT, self.state, host, self.evidence(host), now=NOW))
@@ -143,16 +145,14 @@ class RecoveryTests(unittest.TestCase):
         gate = PublisherPacing([source], self.state["collectors"], self.state["publisherPacing"],
                                Mock(), clock=lambda: start, request=wire)
         prior = self.state["collectors"]["municipalidad"]
-        with self.assertRaisesRegex(edition.SourceError, "invalid robots"):
-            edition.refresh_source(source, prior, start, gate.send)
-        self.assertEqual(gate.finish()[host]["delaySeconds"], None)
-        self.assertFalse(gate.finish()[host]["reserved"])
-        later = PublisherPacing([source], self.state["collectors"], gate.finish(), Mock(),
-                                clock=lambda: start + timedelta(days=1), request=wire)
+        # The cached rules stand and the feed waits for the publisher's 20-minute pacing, not forever.
         with self.assertRaises(edition.PublisherDeferred) as error:
-            later.send(source["feed"])
-        self.assertEqual(error.exception.reason, "policy-unknown")
-        wire.assert_called_once_with("https://casares.gob.ar/robots.txt", limit=256000, single_request=True)
+            edition.refresh_source(source, prior, start, gate.send)
+        self.assertEqual(error.exception.reason, "origin-pacing")
+        self.assertEqual(gate.finish()[host]["delaySeconds"], 1200)
+        self.assertFalse(gate.finish()[host]["reserved"])
+        self.assertNotEqual(gate.finish()[host]["until"], STOP.isoformat())
+        self.assertEqual(wire.call_args_list[0].args, ("https://casares.gob.ar/robots.txt",))
 
     def test_forbidden_listing_retains_valid_robots_without_retry(self):
         source = next(s for s in SOURCES if s["id"] == "ruta5")

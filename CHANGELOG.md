@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-20 · Transient publisher refusals
+
+- Some publishers answer certain GitHub runners with HTTP 415, a challenge page or a rate limit, and answer others normally. A refusal now costs one run instead of days.
+- An HTML page in place of a feed is a temporary refusal, not an unreadable feed. An HTML page or error in place of robots.txt keeps the last valid rules (RFC 9309) and the crawl delay learned from them.
+- Open-ended publisher holds (lost response, unreadable Retry-After, unknown policy) expire after six hours. Valid Retry-After values are still honoured in full.
+- Source incidents require two dark days or eight consecutive failures; an unreadable response, which signals a layout change, still alerts after three.
+
 ## 2026-12-04 · Servicios
 
 - Removed the dedicated weather card from Servicios. Local reporting on weather events follows the existing editorial criteria.
