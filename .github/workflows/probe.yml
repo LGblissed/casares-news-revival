@@ -16,14 +16,25 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.14'
-      - name: Dump the HTML returned in place of RSS
+      - name: A/B Accept header with production fetch()
         shell: python
         run: |
-          import sys; sys.path.insert(0, ".")
+          import sys, time; sys.path.insert(0, ".")
           from edition import fetch, SourceError
-          for url in ["https://casareshoy.com.ar/feed/", "https://casaresmultimedios.com/category/locales/feed/"]:
-              try:
-                  st, hd, body = fetch(url, single_request=True)
-              except SourceError as x:
-                  print("ERR", x); continue
-              print("=====", url, st); print(str(hd)); print(body.decode("utf-8", "replace")[:6000])
+          P = {"prod": "application/rss+xml, application/atom+xml, application/xml, text/xml",
+               "candidate": "application/rss+xml, application/atom+xml;q=0.9, application/xml;q=0.8, text/xml;q=0.8, text/html;q=0.7, */*;q=0.5",
+               "none": None}
+          urls = ["https://casareshoy.com.ar/feed/", "https://portaleltoro.com/feed/",
+                  "https://casaresmultimedios.com/category/locales/feed/", "https://casaresonline.com.ar/feed/",
+                  "https://casares.gob.ar/category/noticias/feed/"]
+          for rnd in range(3):
+              for url in urls:
+                  for name, acc in P.items():
+                      try:
+                          st, hd, body = fetch(url, headers={"Accept": acc} if acc else {}, single_request=True)
+                          kind = "RSS" if b"<rss" in body[:600] else "HTML/OTHER"
+                          print(f"PROBE r{rnd} {name:9} {st} {kind:10} {url}")
+                      except SourceError as x:
+                          print(f"PROBE r{rnd} {name:9} ERR {x} {url}")
+                      time.sleep(3)
+              time.sleep(20)
