@@ -7,37 +7,38 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
-      - name: Inspect what answers for each publisher
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Replay production fetch()
         shell: python
         run: |
-          import socket, time, urllib.request as u, urllib.error as e
-          H = {"User-Agent": "CasaresNews/1.0 (headline index)", "Accept-Encoding": "identity"}
-          for ip_url in ["https://api.ipify.org"]:
-              try: print("runner IP:", u.urlopen(ip_url, timeout=10).read().decode())
-              except Exception as x: print("ip lookup failed", x)
-          print(open("/etc/resolv.conf").read())
-          hosts = ["casareshoy.com.ar", "casaresmultimedios.com", "portaleltoro.com", "casaresonline.com.ar", "noticiasruta5.com"]
-          for h in hosts:
-              try: print("DNS", h, sorted({a[4][0] for a in socket.getaddrinfo(h, 443)}))
-              except Exception as x: print("DNS", h, "ERR", x)
-          urls = ["https://casareshoy.com.ar/feed/", "https://casaresonline.com.ar/feed/",
-                  "https://casaresmultimedios.com/category/locales/feed/", "https://portaleltoro.com/feed/"]
-          dumped = False
-          for rnd in range(3):
-              for url in urls:
-                  try:
-                      r = u.urlopen(u.Request(url, headers=H), timeout=10); code, hd, body = r.status, r.headers, r.read(4000)
-                  except e.HTTPError as x:
-                      code, hd, body = x.code, x.headers, x.read(4000)
-                  except Exception as x:
-                      code, hd, body = "ERR", {}, str(x).encode()
-                  kind = "RSS" if b"<rss" in body[:400] else ("HTML" if b"<html" in body[:400].lower() else "OTHER")
-                  print(f"PROBE r{rnd} {code} {kind} | {url} | server={hd.get('server')} ct={hd.get('content-type')} via={hd.get('via')} cf={hd.get('cf-ray')}")
-                  if kind != "RSS" and not dumped:
-                      dumped = True
-                      print("---- HEADERS ----"); print(str(hd))
-                      print("---- BODY ----"); print(body.decode("utf-8", "replace"))
-                  time.sleep(3)
-              time.sleep(20)
+          import sys, time; sys.path.insert(0, ".")
+          from edition import fetch, SourceError
+          ACC = "application/rss+xml, application/atom+xml, application/xml, text/xml"
+          V = {"https://casareshoy.com.ar/feed/": {"If-None-Match": '"44a644480ac2e272bd43d85bc308583f"', "If-Modified-Since": "Tue, 08 Dec 2026 15:39:02 GMT"},
+               "https://portaleltoro.com/feed/": {"If-None-Match": '"45d12d2d63d3804a1dc4879075b03913"', "If-Modified-Since": "Mon, 14 Dec 2026 15:34:46 GMT"},
+               "https://casaresmultimedios.com/category/locales/feed/": {},
+               "https://casaresonline.com.ar/feed/": {}}
+          profiles = {"prod-exact": lambda u: {"Accept": ACC, **V[u]},
+                      "prod-accept-novalidators": lambda u: {"Accept": ACC},
+                      "accept-with-wildcard": lambda u: {"Accept": ACC + ", */*;q=0.1", **V[u]},
+                      "no-accept": lambda u: dict(V[u])}
+          print(sys.version)
+          for rnd in range(2):
+              for url in V:
+                  for name, mk in profiles.items():
+                      try:
+                          st, hd, body = fetch(url, headers=mk(url), single_request=True)
+                          kind = "RSS" if b"<rss" in body[:400] else ("EMPTY" if not body else "HTML/OTHER")
+                          print(f"PROBE r{rnd} {st} {kind:10} | {name:24} | {url} | ct={hd.get('content-type')}")
+                      except SourceError as x:
+                          print(f"PROBE r{rnd} ERR {x} | {name:24} | {url} | {x.transport}")
+                      time.sleep(2)
+              time.sleep(15)
